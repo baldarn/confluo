@@ -616,6 +616,54 @@ public final class ConfluoStore {
         }
     }
 
+    /// Downloads a Matrix `mxc://` attachment once and caches it locally in a temporary media directory.
+    public func downloadMediaCached(
+        mxcUrl: String,
+        filename: String? = nil,
+        mimeType: String? = nil
+    ) async throws -> URL {
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("confluo-media", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        let stripped = mxcUrl.hasPrefix("mxc://") ? String(mxcUrl.dropFirst(6)) : mxcUrl
+        let safeKey = String(stripped.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
+        let ext = Self.mediaFileExtension(filename: filename, mimeType: mimeType)
+        let targetURL = cacheDir.appendingPathComponent("\(safeKey).\(ext)")
+
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            return targetURL
+        }
+
+        let data = try await client.downloadMedia(mxcUrl: mxcUrl)
+        try data.write(to: targetURL, options: .atomic)
+        return targetURL
+    }
+
+    private static func mediaFileExtension(filename: String?, mimeType: String?) -> String {
+        if let filename {
+            let ext = (filename as NSString).pathExtension.lowercased()
+            if !ext.isEmpty && ext.count <= 6 && ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+                return ext
+            }
+        }
+        switch mimeType?.lowercased() ?? "" {
+        case "image/png": return "png"
+        case "image/jpeg": return "jpg"
+        case "image/webp": return "webp"
+        case "image/gif": return "gif"
+        case "video/mp4": return "mp4"
+        case "video/quicktime": return "mov"
+        case "video/webm": return "webm"
+        case "audio/mpeg": return "mp3"
+        case "audio/ogg", "audio/opus": return "ogg"
+        case "audio/wav": return "wav"
+        case "audio/mp4": return "m4a"
+        case "application/pdf": return "pdf"
+        default: return "bin"
+        }
+    }
+
     public func toggleReaction(_ emoji: String, on message: ChatMessage, in roomId: String) async {
         guard let targetEventId = message.eventId else { return }
         let ownId = credentials?.userId ?? ""

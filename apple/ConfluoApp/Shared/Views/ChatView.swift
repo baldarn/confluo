@@ -1,3 +1,5 @@
+import AVFoundation
+import AVKit
 import ConfluoCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -236,6 +238,13 @@ public struct ChatView: View {
                             },
                             onReact: { emoji in
                                 Task { await store.toggleReaction(emoji, on: message, in: room.id) }
+                            },
+                            onDownloadMedia: { mxcUrl, filename, mimeType in
+                                try await store.downloadMediaCached(
+                                    mxcUrl: mxcUrl,
+                                    filename: filename,
+                                    mimeType: mimeType
+                                )
                             }
                         )
                         .id(message.id)
@@ -570,6 +579,7 @@ private struct MessageBubbleRow: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onReact: (String) -> Void
+    let onDownloadMedia: (String, String?, String?) async throws -> URL
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -721,19 +731,28 @@ private struct MessageBubbleRow: View {
                 .foregroundStyle(metaColor)
 
         case .image, .audio, .video, .file:
-            HStack(spacing: 8) {
-                Image(systemName: mediaIcon)
-                    .font(.title3)
-                    .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(message.filename ?? message.body)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ConfluoColors.textPrimary)
-                        .lineLimit(2)
-                    if let mime = message.mimeType {
-                        Text(mime)
-                            .font(.caption2)
-                            .foregroundStyle(metaColor)
+            if let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty {
+                MediaAttachmentBubbleView(
+                    message: message,
+                    mediaUrl: mediaUrl,
+                    metaColor: metaColor,
+                    onDownloadMedia: onDownloadMedia
+                )
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: mediaIcon)
+                        .font(.title3)
+                        .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(message.filename ?? message.body)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                            .lineLimit(2)
+                        if let mime = message.mimeType {
+                            Text(mime)
+                                .font(.caption2)
+                                .foregroundStyle(metaColor)
+                        }
                     }
                 }
             }
@@ -798,6 +817,308 @@ private struct MessageBubbleRow: View {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 10))
                 .foregroundStyle(ConfluoColors.error)
+        }
+    }
+}
+
+private struct MediaAttachmentBubbleView: View {
+    let message: ChatMessage
+    let mediaUrl: String
+    let metaColor: Color
+    let onDownloadMedia: (String, String?, String?) async throws -> URL
+
+    @State private var localURL: URL?
+    @State private var isLoading: Bool = false
+    @State private var loadError: String?
+    @State private var player: AVPlayer?
+    @State private var isPlayingAudio: Bool = false
+
+    private var caption: String? {
+        let trimmed = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == message.filename {
+            return nil
+        }
+        return trimmed
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch message.kind {
+            case .image:
+                imageContent
+            case .video:
+                videoContent
+            case .audio:
+                audioContent
+            default:
+                fileContent
+            }
+
+            if let caption {
+                Text(caption)
+                    .font(.subheadline)
+                    .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                    .textSelection(.enabled)
+            }
+
+            if let loadError {
+                Text(loadError)
+                    .font(.caption2)
+                    .foregroundStyle(ConfluoColors.error)
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            isPlayingAudio = false
+        }
+    }
+
+    @ViewBuilder
+    private var imageContent: some View {
+        Group {
+            if let localURL {
+                #if os(macOS)
+                if let nsImage = NSImage(contentsOf: localURL) {
+                    Button {
+                        NSWorkspace.shared.open(localURL)
+                    } label: {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 280, maxHeight: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Apri immagine")
+                } else {
+                    openFileButton(label: message.filename ?? "Apri immagine", systemImage: "photo.fill")
+                }
+                #elseif os(iOS)
+                if let uiImage = UIImage(contentsOfFile: localURL.path) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 260, maxHeight: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    openFileButton(label: message.filename ?? "Apri immagine", systemImage: "photo.fill")
+                }
+                #endif
+            } else if isLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Caricamento immagine...")
+                        .font(.caption)
+                        .foregroundStyle(metaColor)
+                }
+                .padding(.vertical, 6)
+            } else {
+                openFileButton(label: "Carica immagine", systemImage: "photo.fill")
+            }
+        }
+        .task(id: mediaUrl) {
+            if localURL == nil && !isLoading {
+                await downloadIfNeeded(autoPlay: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var videoContent: some View {
+        if let player, let localURL {
+            VStack(alignment: .leading, spacing: 6) {
+                VideoPlayer(player: player)
+                    .frame(width: 300, height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                #if os(macOS)
+                Button {
+                    NSWorkspace.shared.open(localURL)
+                } label: {
+                    Label("Apri nel player di sistema", systemImage: "arrow.up.right.square")
+                        .font(.caption)
+                        .foregroundStyle(metaColor)
+                }
+                .buttonStyle(.plain)
+                #endif
+            }
+        } else {
+            Button {
+                Task { await downloadIfNeeded(autoPlay: true) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isLoading ? "Download video..." : "Riproduci video")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                        if let name = message.filename, !name.isEmpty {
+                            Text(name)
+                                .font(.caption2)
+                                .foregroundStyle(metaColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(message.isOwn ? 0.18 : 0.08))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+        }
+    }
+
+    @ViewBuilder
+    private var audioContent: some View {
+        HStack(spacing: 10) {
+            Button {
+                if let player {
+                    if isPlayingAudio {
+                        player.pause()
+                        isPlayingAudio = false
+                    } else {
+                        player.play()
+                        isPlayingAudio = true
+                    }
+                } else {
+                    Task { await downloadIfNeeded(autoPlay: true) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: isPlayingAudio ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isLoading ? "Download audio..." : (isPlayingAudio ? "Pausa audio" : "Ascolta audio"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                        if let name = message.filename, !name.isEmpty {
+                            Text(name)
+                                .font(.caption2)
+                                .foregroundStyle(metaColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+
+            #if os(macOS)
+            if let localURL {
+                Button {
+                    NSWorkspace.shared.open(localURL)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption)
+                        .foregroundStyle(metaColor)
+                }
+                .buttonStyle(.plain)
+                .help("Apri nel player di sistema")
+            }
+            #endif
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(message.isOwn ? 0.18 : 0.08))
+        )
+    }
+
+    @ViewBuilder
+    private var fileContent: some View {
+        #if os(iOS)
+        if let localURL {
+            ShareLink(item: localURL) {
+                Label(message.filename ?? "Condividi allegato", systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+            }
+        } else {
+            openFileButton(label: message.filename ?? "Scarica file", systemImage: "doc.fill")
+        }
+        #else
+        openFileButton(label: message.filename ?? "Apri file", systemImage: "doc.fill")
+        #endif
+    }
+
+    @ViewBuilder
+    private func openFileButton(label: String, systemImage: String) -> some View {
+        Button {
+            Task {
+                await downloadIfNeeded(autoPlay: false)
+                #if os(macOS)
+                if let localURL {
+                    NSWorkspace.shared.open(localURL)
+                }
+                #endif
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.title3)
+                        .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isLoading ? "Download..." : label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                        .lineLimit(2)
+                    if let mime = message.mimeType {
+                        Text(mime)
+                            .font(.caption2)
+                            .foregroundStyle(metaColor)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isLoading)
+    }
+
+    @MainActor
+    private func downloadIfNeeded(autoPlay: Bool) async {
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+
+        do {
+            let url: URL
+            if let existing = localURL {
+                url = existing
+            } else {
+                url = try await onDownloadMedia(mediaUrl, message.filename, message.mimeType)
+                localURL = url
+            }
+
+            if autoPlay && (message.kind == .video || message.kind == .audio) {
+                let avPlayer = AVPlayer(url: url)
+                player = avPlayer
+                avPlayer.play()
+                if message.kind == .audio {
+                    isPlayingAudio = true
+                }
+            }
+        } catch {
+            loadError = "Errore download: \(error.localizedDescription)"
         }
     }
 }

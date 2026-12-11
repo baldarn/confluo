@@ -619,6 +619,19 @@
                                                     </StackPanel>
                                                 </Border>
 
+                                                <!-- Media Action Pill (Image / Video / Audio / File) -->
+                                                <Button
+                                                    Visibility="{Binding HasMedia, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                    Content="{x:Bind MediaActionLabel}"
+                                                    Click="MessageMediaOpen_Click"
+                                                    HorizontalAlignment="Left"
+                                                    Padding="10,6"
+                                                    CornerRadius="8"
+                                                    FontSize="12.5"
+                                                    FontWeight="SemiBold"
+                                                    Background="#26000000"
+                                                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+
                                                 <!-- Body -->
                                                 <TextBlock
                                                     Text="{x:Bind Body}"

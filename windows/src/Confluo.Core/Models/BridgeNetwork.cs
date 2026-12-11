@@ -489,6 +489,19 @@ public sealed record ChatMessage(
 
     public bool IsImage => Kind == MessageKind.Image && !string.IsNullOrWhiteSpace(MediaHttpUrl);
 
+    public bool HasMedia =>
+        !string.IsNullOrWhiteSpace(MediaMxcUri) &&
+        Kind is MessageKind.Image or MessageKind.Video or MessageKind.Audio or MessageKind.File;
+
+    public string MediaActionLabel => Kind switch
+    {
+        MessageKind.Image => "🖼 Visualizza immagine",
+        MessageKind.Video => "▶ Riproduci video",
+        MessageKind.Audio => "▶ Ascolta audio",
+        MessageKind.File => string.IsNullOrWhiteSpace(FileName) ? "📎 Apri file" : $"📎 {FileName}",
+        _ => "Apri allegato",
+    };
+
     public string FormattedTime =>
         TimestampMs > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(TimestampMs).ToLocalTime().ToString("HH:mm")
