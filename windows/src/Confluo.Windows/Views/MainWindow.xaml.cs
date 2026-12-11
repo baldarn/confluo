@@ -10,8 +10,10 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
+using Windows.Media.Core;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
@@ -25,6 +27,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly ConfluoViewModel _viewModel;
     private bool _isUpdatingSelection;
+    private bool _isInboxCollapsed;
 
     public MainWindow(ConfluoViewModel viewModel)
     {
@@ -50,6 +53,8 @@ public sealed partial class MainWindow : Window
         UpdateTabStyles();
         UpdateSyncIndicators();
         ApplyThemeMode();
+
+        SizeChanged += (_, _) => UpdateInboxColumnLayout();
 
         _ = _viewModel.TryRestoreSessionAsync();
     }
@@ -145,8 +150,7 @@ public sealed partial class MainWindow : Window
         var isBridges = _viewModel.SelectedSection == AppSection.Bridges;
         var isSettings = _viewModel.SelectedSection == AppSection.Settings;
 
-        InboxPane.Visibility = isInbox ? Visibility.Visible : Visibility.Collapsed;
-        InboxColumn.Width = isInbox ? new GridLength(328) : new GridLength(0);
+        UpdateInboxColumnLayout();
 
         ChatPane.Visibility = isInbox ? Visibility.Visible : Visibility.Collapsed;
         BridgesPane.Visibility = isBridges ? Visibility.Visible : Visibility.Collapsed;
@@ -155,6 +159,20 @@ public sealed partial class MainWindow : Window
         ApplyRailButtonStyle(NavInboxButton, isInbox);
         ApplyRailButtonStyle(NavBridgesButton, isBridges);
         ApplyRailButtonStyle(NavSettingsButton, isSettings);
+    }
+
+    private void UpdateInboxColumnLayout()
+    {
+        var showInbox = _viewModel.SelectedSection == AppSection.Inbox && !_isInboxCollapsed;
+        InboxPane.Visibility = showInbox ? Visibility.Visible : Visibility.Collapsed;
+        if (!showInbox)
+        {
+            InboxColumn.Width = new GridLength(0);
+            return;
+        }
+
+        var width = Bounds.Width > 0 && Bounds.Width < 900 ? 230 : 290;
+        InboxColumn.Width = new GridLength(width);
     }
 
     private static void ApplyRailButtonStyle(Button button, bool isActive)
@@ -358,12 +376,43 @@ public sealed partial class MainWindow : Window
         if (_viewModel.IsAuthenticated)
         {
             _viewModel.SelectedSection = AppSection.Inbox;
+            _isInboxCollapsed = false;
+            UpdateInboxColumnLayout();
             SearchBox.Focus(FocusState.Programmatic);
             args.Handled = true;
         }
     }
 
-    private void NavInbox_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedSection = AppSection.Inbox;
+    private void ToggleInboxAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (_viewModel.IsAuthenticated)
+        {
+            _viewModel.SelectedSection = AppSection.Inbox;
+            _isInboxCollapsed = !_isInboxCollapsed;
+            UpdateInboxColumnLayout();
+            args.Handled = true;
+        }
+    }
+
+    private void ToggleInbox_Click(object sender, RoutedEventArgs e)
+    {
+        _isInboxCollapsed = !_isInboxCollapsed;
+        UpdateInboxColumnLayout();
+    }
+
+    private void NavInbox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.SelectedSection == AppSection.Inbox)
+        {
+            _isInboxCollapsed = !_isInboxCollapsed;
+            UpdateInboxColumnLayout();
+        }
+        else
+        {
+            _isInboxCollapsed = false;
+            _viewModel.SelectedSection = AppSection.Inbox;
+        }
+    }
 
     private void NavBridges_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedSection = AppSection.Bridges;
 
@@ -465,6 +514,96 @@ public sealed partial class MainWindow : Window
         if (sender is FrameworkElement { Tag: ChatMessage msg })
         {
             await _viewModel.TranscribeAudioAsync(msg);
+        }
+    }
+
+    private async void MessageMediaOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ChatMessage msg } button || !msg.HasMedia)
+        {
+            return;
+        }
+
+        var originalContent = button.Content;
+        button.IsEnabled = false;
+        button.Content = "Download in corso...";
+
+        try
+        {
+            var localPath = await _viewModel.DownloadMediaToCacheAsync(msg);
+            var storageFile = await StorageFile.GetFileFromPathAsync(localPath);
+
+            if (msg.Kind is MessageKind.Video or MessageKind.Audio)
+            {
+                var playerElement = new MediaPlayerElement
+                {
+                    Source = MediaSource.CreateFromUri(new Uri(localPath)),
+                    AreTransportControlsEnabled = true,
+                    AutoPlay = true,
+                    Width = 520,
+                    Height = msg.Kind == MessageKind.Video ? 320 : 88,
+                };
+
+                var dialog = new ContentDialog
+                {
+                    Title = string.IsNullOrWhiteSpace(msg.FileName)
+                        ? (msg.Kind == MessageKind.Video ? "Video" : "Audio")
+                        : msg.FileName,
+                    Content = playerElement,
+                    PrimaryButtonText = "Chiudi",
+                    SecondaryButtonText = "Apri nel player di sistema",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = Content.XamlRoot,
+                };
+
+                var result = await dialog.ShowAsync();
+                playerElement.MediaPlayer?.Pause();
+                playerElement.Source = null;
+
+                if (result == ContentDialogResult.Secondary)
+                {
+                    await Launcher.LaunchFileAsync(storageFile);
+                }
+            }
+            else if (msg.Kind == MessageKind.Image)
+            {
+                var image = new Image
+                {
+                    Source = new BitmapImage(new Uri(localPath)),
+                    Stretch = Stretch.Uniform,
+                    MaxWidth = 640,
+                    MaxHeight = 460,
+                };
+
+                var dialog = new ContentDialog
+                {
+                    Title = string.IsNullOrWhiteSpace(msg.FileName) ? "Immagine" : msg.FileName,
+                    Content = image,
+                    PrimaryButtonText = "Chiudi",
+                    SecondaryButtonText = "Apri esterno",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = Content.XamlRoot,
+                };
+
+                var result = await dialog.ShowAsync();
+                if (result == ContentDialogResult.Secondary)
+                {
+                    await Launcher.LaunchFileAsync(storageFile);
+                }
+            }
+            else
+            {
+                await Launcher.LaunchFileAsync(storageFile);
+            }
+        }
+        catch (Exception ex)
+        {
+            _viewModel.ErrorMessage = $"Impossibile aprire il media: {ex.Message}";
+        }
+        finally
+        {
+            button.Content = originalContent;
+            button.IsEnabled = true;
         }
     }
 

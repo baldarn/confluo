@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent
-DEFAULT_RELAY_URL = "https://relay.fixora.it"
+DEFAULT_RELAY_URL = "https://relay.getconfluo.it"
 PAIRING_TTL_SECONDS = 300
 
 MAUTRIX_BRIDGES = {

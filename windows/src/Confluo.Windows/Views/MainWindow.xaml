@@ -16,6 +16,10 @@
                 Key="K"
                 Modifiers="Control"
                 Invoked="SearchAccelerator_Invoked" />
+            <KeyboardAccelerator
+                Key="B"
+                Modifiers="Control"
+                Invoked="ToggleInboxAccelerator_Invoked" />
         </Grid.KeyboardAccelerators>
 
         <Grid.RowDefinitions>
@@ -76,7 +80,7 @@
             Visibility="Collapsed">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="68" />
-                <ColumnDefinition x:Name="InboxColumn" Width="328" />
+                <ColumnDefinition x:Name="InboxColumn" Width="290" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
@@ -481,16 +485,27 @@
                             Background="{ThemeResource ConfluoSurfaceBrush}"
                             BorderBrush="{ThemeResource ConfluoBorderBrush}"
                             BorderThickness="0,0,0,1"
-                            Padding="20,12"
-                            ColumnSpacing="12">
+                            Padding="16,12"
+                            ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <Border
+                            <Button
                                 Grid.Column="0"
+                                Style="{StaticResource ConfluoSubtleButtonStyle}"
+                                Padding="8"
+                                VerticalAlignment="Center"
+                                ToolTipService.ToolTip="Mostra/Nascondi inbox (Ctrl+B)"
+                                Click="ToggleInbox_Click">
+                                <FontIcon Glyph="&#xE700;" FontSize="14" />
+                            </Button>
+
+                            <Border
+                                Grid.Column="1"
                                 Width="40"
                                 Height="40"
                                 CornerRadius="20"
@@ -504,13 +519,14 @@
                                     VerticalAlignment="Center" />
                             </Border>
 
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <TextBlock
                                         x:Name="ChatHeaderName"
                                         FontSize="15"
                                         FontWeight="SemiBold"
                                         Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
+                                        TextTrimming="CharacterEllipsis"
                                         VerticalAlignment="Center" />
                                     <Border
                                         x:Name="ChatHeaderNetworkPill"
@@ -540,7 +556,7 @@
                             </StackPanel>
 
                             <Button
-                                Grid.Column="2"
+                                Grid.Column="3"
                                 Style="{StaticResource ConfluoSubtleButtonStyle}"
                                 Content="Carica precedenti"
                                 FontSize="12"
@@ -618,6 +634,19 @@
                                                             TextTrimming="CharacterEllipsis" />
                                                     </StackPanel>
                                                 </Border>
+
+                                                <!-- Media Action Pill (Image / Video / Audio / File) -->
+                                                <Button
+                                                    Visibility="{Binding HasMedia, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                    Content="{x:Bind MediaActionLabel}"
+                                                    Click="MessageMediaOpen_Click"
+                                                    HorizontalAlignment="Left"
+                                                    Padding="10,6"
+                                                    CornerRadius="8"
+                                                    FontSize="12.5"
+                                                    FontWeight="SemiBold"
+                                                    Background="#26000000"
+                                                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
 
                                                 <!-- Body -->
                                                 <TextBlock

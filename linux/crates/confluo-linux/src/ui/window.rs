@@ -34,6 +34,7 @@ pub struct MainWindow {
     rail_inbox_btn: gtk4::Button,
     rail_bridges_btn: gtk4::Button,
     rail_settings_btn: gtk4::Button,
+    inbox_pane: gtk4::Box,
     sync_dot: gtk4::Box,
     room_list: gtk4::ListBox,
     chat_room_title: gtk4::Label,
@@ -64,8 +65,8 @@ impl MainWindow {
             .title("Confluo")
             .default_width(1220)
             .default_height(800)
-            .width_request(860)
-            .height_request(560)
+            .width_request(520)
+            .height_request(480)
             .build();
 
         {
@@ -131,15 +132,21 @@ impl MainWindow {
         section_stack.set_hexpand(true);
         section_stack.set_vexpand(true);
 
-        // --- Inbox + Chat Split View ---
-        let split_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        split_box.set_hexpand(true);
-        split_box.set_vexpand(true);
+        // --- Inbox + Chat Split View (resizable & collapsible) ---
+        let split_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        split_paned.set_hexpand(true);
+        split_paned.set_vexpand(true);
+        split_paned.set_wide_handle(false);
+        split_paned.set_resize_start_child(false);
+        split_paned.set_shrink_start_child(true);
+        split_paned.set_resize_end_child(true);
+        split_paned.set_shrink_end_child(true);
+        split_paned.set_position(280);
 
         // Inbox Pane
         let inbox_pane = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         inbox_pane.add_css_class("confluo-inbox-pane");
-        inbox_pane.set_width_request(330);
+        inbox_pane.set_width_request(190);
         inbox_pane.set_vexpand(true);
 
         // Inbox Top Header
@@ -164,7 +171,8 @@ impl MainWindow {
 
         // Search entry (Ctrl+K)
         let search_entry = gtk4::SearchEntry::new();
-        search_entry.set_placeholder_text(Some("Cerca conversazioni… (Ctrl+K)"));
+        search_entry.set_placeholder_text(Some("Cerca… (Ctrl+K)"));
+        search_entry.set_width_chars(10);
         search_entry.add_css_class("confluo-search-entry");
         search_entry.set_margin_start(12);
         search_entry.set_margin_end(12);
@@ -254,11 +262,12 @@ impl MainWindow {
         rooms_scroll.set_child(Some(&room_list));
         inbox_pane.append(&rooms_scroll);
 
-        split_box.append(&inbox_pane);
+        split_paned.set_start_child(Some(&inbox_pane));
 
         // --- Chat Pane ---
         let chat_stack = gtk4::Stack::new();
         chat_stack.add_css_class("confluo-chat-pane");
+        chat_stack.set_width_request(280);
         chat_stack.set_hexpand(true);
         chat_stack.set_vexpand(true);
 
@@ -279,6 +288,11 @@ impl MainWindow {
         chat_header.set_show_end_title_buttons(false);
         chat_header.set_show_start_title_buttons(false);
 
+        let toggle_inbox_btn = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        toggle_inbox_btn.set_tooltip_text(Some("Mostra/Nascondi inbox (Ctrl+B)"));
+        toggle_inbox_btn.add_css_class("flat");
+        chat_header.pack_start(&toggle_inbox_btn);
+
         let chat_header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         chat_header_box.set_valign(gtk4::Align::Center);
         let chat_avatar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -287,12 +301,14 @@ impl MainWindow {
         let title_top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let chat_room_title = gtk4::Label::new(Some(""));
         chat_room_title.add_css_class("heading");
+        chat_room_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let chat_net_pill_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         title_top_row.append(&chat_room_title);
         title_top_row.append(&chat_net_pill_box);
 
         let chat_room_subtitle = gtk4::Label::new(Some(""));
         chat_room_subtitle.add_css_class("confluo-caption");
+        chat_room_subtitle.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         chat_room_subtitle.set_halign(gtk4::Align::Start);
 
         chat_title_col.append(&title_top_row);
@@ -420,8 +436,8 @@ impl MainWindow {
         chat_stack.add_named(&chat_content_box, Some("chat"));
         chat_stack.set_visible_child_name("empty");
 
-        split_box.append(&chat_stack);
-        section_stack.add_named(&split_box, Some("inbox"));
+        split_paned.set_end_child(Some(&chat_stack));
+        section_stack.add_named(&split_paned, Some("inbox"));
 
         // --- Bridges View ---
         let bridges_view = BridgesView::new(ctx.clone());
@@ -449,6 +465,7 @@ impl MainWindow {
             rail_inbox_btn: rail_inbox_btn.clone(),
             rail_bridges_btn: rail_bridges_btn.clone(),
             rail_settings_btn: rail_settings_btn.clone(),
+            inbox_pane: inbox_pane.clone(),
             sync_dot,
             room_list: room_list.clone(),
             chat_room_title,
@@ -487,7 +504,18 @@ impl MainWindow {
         // Rail navigation signals
         {
             let mw_ref = mw.clone();
-            rail_inbox_btn.connect_clicked(move |_| mw_ref.switch_section("inbox"));
+            rail_inbox_btn.connect_clicked(move |_| {
+                if mw_ref.section_stack.visible_child_name().as_deref() == Some("inbox") {
+                    mw_ref.toggle_inbox_pane();
+                } else {
+                    mw_ref.switch_section("inbox");
+                    mw_ref.inbox_pane.set_visible(true);
+                }
+            });
+        }
+        {
+            let mw_ref = mw.clone();
+            toggle_inbox_btn.connect_clicked(move |_| mw_ref.toggle_inbox_pane());
         }
         {
             let mw_ref = mw.clone();
@@ -504,18 +532,24 @@ impl MainWindow {
             });
         }
 
-        // Ctrl+K global shortcut to focus search
+        // Global shortcuts: Ctrl+K (search), Ctrl+B (toggle inbox sidebar)
         {
             let key_ctrl = gtk4::EventControllerKey::new();
             let search_ref = search_entry.clone();
             let mw_ref = mw.clone();
             key_ctrl.connect_key_pressed(move |_ctrl, key, _code, state| {
-                if state.contains(gdk::ModifierType::CONTROL_MASK)
-                    && (key == gdk::Key::k || key == gdk::Key::K)
-                {
-                    mw_ref.switch_section("inbox");
-                    search_ref.grab_focus();
-                    return gtk4::glib::Propagation::Stop;
+                if state.contains(gdk::ModifierType::CONTROL_MASK) {
+                    if key == gdk::Key::k || key == gdk::Key::K {
+                        mw_ref.switch_section("inbox");
+                        mw_ref.inbox_pane.set_visible(true);
+                        search_ref.grab_focus();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    if key == gdk::Key::b || key == gdk::Key::B {
+                        mw_ref.switch_section("inbox");
+                        mw_ref.toggle_inbox_pane();
+                        return gtk4::glib::Propagation::Stop;
+                    }
                 }
                 gtk4::glib::Propagation::Proceed
             });
@@ -817,6 +851,11 @@ impl MainWindow {
                 self.root_stack.set_visible_child_name("login");
             }
         }
+    }
+
+    fn toggle_inbox_pane(&self) {
+        let next = !self.inbox_pane.is_visible();
+        self.inbox_pane.set_visible(next);
     }
 
     fn switch_section(&self, name: &str) {
@@ -1280,21 +1319,314 @@ impl MainWindow {
             bubble.append(&quote);
         }
 
-        let display_body = match msg.kind {
-            MessageKind::Image => format!("🖼️ {}", msg.body),
-            MessageKind::Video => format!("🎬 {}", msg.body),
-            MessageKind::Audio => format!("🎵 {}", msg.body),
-            MessageKind::File => format!("📎 {}", msg.body),
-            _ => msg.body.clone(),
-        };
+        if let Some(ref mxc_url) = msg.media_url {
+            match msg.kind {
+                MessageKind::Image => {
+                    let media_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    let loading_lbl = gtk4::Label::new(Some(&format!("🖼️ Caricamento {}…", msg.body)));
+                    loading_lbl.add_css_class("confluo-caption");
+                    loading_lbl.set_halign(gtk4::Align::Start);
+                    media_box.append(&loading_lbl);
+                    bubble.append(&media_box);
 
-        let body_lbl = gtk4::Label::new(Some(&display_body));
-        body_lbl.set_wrap(true);
-        body_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        body_lbl.set_max_width_chars(58);
-        body_lbl.set_xalign(0.0);
-        body_lbl.set_selectable(true);
-        bubble.append(&body_lbl);
+                    let ctx_dl = self.ctx.clone();
+                    let mxc = mxc_url.clone();
+                    let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                    let mime = msg.mime_type.clone();
+                    let box_ref = media_box.clone();
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                    self.ctx.runtime.spawn(async move {
+                        let res = fetch_or_cached_media(ctx_dl, mxc, fname, mime).await;
+                        let _ = tx.send(res);
+                    });
+                    gtk4::glib::spawn_future_local(async move {
+                        if let Some(res) = rx.recv().await {
+                            while let Some(c) = box_ref.first_child() {
+                                box_ref.remove(&c);
+                            }
+                            match res {
+                                Ok(path) => {
+                                    let pic = gtk4::Picture::for_filename(&path);
+                                    pic.set_size_request(260, 180);
+                                    pic.set_can_shrink(true);
+                                    pic.set_content_fit(gtk4::ContentFit::Contain);
+                                    let click = gtk4::GestureClick::builder().button(1).build();
+                                    let open_path = path.clone();
+                                    click.connect_pressed(move |_, _, _, _| {
+                                        open_file_externally(&open_path);
+                                    });
+                                    pic.add_controller(click);
+                                    pic.set_tooltip_text(Some("Clicca per aprire l'immagine"));
+                                    box_ref.append(&pic);
+                                }
+                                Err(err) => {
+                                    let err_lbl = gtk4::Label::new(Some(&format!("🖼️ Immagine non disponibile: {err}")));
+                                    err_lbl.add_css_class("confluo-caption");
+                                    err_lbl.set_wrap(true);
+                                    box_ref.append(&err_lbl);
+                                }
+                            }
+                        }
+                    });
+                }
+                MessageKind::Video => {
+                    let media_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                    let controls_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let play_btn = gtk4::Button::with_label("▶ Riproduci video");
+                    play_btn.add_css_class("confluo-cmd-chip");
+                    let ext_btn = gtk4::Button::from_icon_name("external-link-symbolic");
+                    ext_btn.add_css_class("flat");
+                    ext_btn.set_tooltip_text(Some("Apri nel player di sistema"));
+                    let name_lbl = gtk4::Label::new(Some(
+                        msg.filename.as_deref().unwrap_or(&msg.body),
+                    ));
+                    name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                    name_lbl.set_max_width_chars(32);
+                    name_lbl.set_halign(gtk4::Align::Start);
+                    controls_row.append(&play_btn);
+                    controls_row.append(&ext_btn);
+                    media_box.append(&name_lbl);
+                    media_box.append(&controls_row);
+                    bubble.append(&media_box);
+
+                    {
+                        let ctx_bg = self.ctx.clone();
+                        let mxc = mxc_url.clone();
+                        let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                        let mime = msg.mime_type.clone();
+                        let box_ref = media_box.clone();
+                        let btn_ref = play_btn.clone();
+                        play_btn.connect_clicked(move |_| {
+                            btn_ref.set_sensitive(false);
+                            btn_ref.set_label("Download…");
+                            let ctx_dl = ctx_bg.clone();
+                            let ctx_err = ctx_bg.clone();
+                            let mxc_dl = mxc.clone();
+                            let fname_dl = fname.clone();
+                            let mime_dl = mime.clone();
+                            let box_ui = box_ref.clone();
+                            let btn_ui = btn_ref.clone();
+                            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                            ctx_bg.runtime.spawn(async move {
+                                let res = fetch_or_cached_media(ctx_dl, mxc_dl, fname_dl, mime_dl).await;
+                                let _ = tx.send(res);
+                            });
+                            gtk4::glib::spawn_future_local(async move {
+                                if let Some(res) = rx.recv().await {
+                                    match res {
+                                        Ok(path) => {
+                                            while let Some(c) = box_ui.first_child() {
+                                                box_ui.remove(&c);
+                                            }
+                                            let video = gtk4::Video::for_filename(Some(&path));
+                                            video.set_size_request(320, 210);
+                                            video.set_autoplay(true);
+                                            box_ui.append(&video);
+
+                                            let open_ext = gtk4::Button::with_label("Apri nel player di sistema");
+                                            open_ext.add_css_class("flat");
+                                            open_ext.set_halign(gtk4::Align::Start);
+                                            let p = path.clone();
+                                            open_ext.connect_clicked(move |_| open_file_externally(&p));
+                                            box_ui.append(&open_ext);
+                                        }
+                                        Err(err) => {
+                                            btn_ui.set_sensitive(true);
+                                            btn_ui.set_label("▶ Riproduci video");
+                                            ctx_err.emit(UiEvent::ErrorToast(format!("Errore video: {err}")));
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    {
+                        let ctx_bg = self.ctx.clone();
+                        let mxc = mxc_url.clone();
+                        let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                        let mime = msg.mime_type.clone();
+                        ext_btn.connect_clicked(move |_| {
+                            let ctx_dl = ctx_bg.clone();
+                            let mxc_dl = mxc.clone();
+                            let fname_dl = fname.clone();
+                            let mime_dl = mime.clone();
+                            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                            ctx_bg.runtime.spawn(async move {
+                                let res = fetch_or_cached_media(ctx_dl, mxc_dl, fname_dl, mime_dl).await;
+                                let _ = tx.send(res);
+                            });
+                            let ctx_err = ctx_bg.clone();
+                            gtk4::glib::spawn_future_local(async move {
+                                if let Some(res) = rx.recv().await {
+                                    match res {
+                                        Ok(path) => open_file_externally(&path),
+                                        Err(err) => ctx_err.emit(UiEvent::ErrorToast(format!("Errore video: {err}"))),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+                MessageKind::Audio => {
+                    let media_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let play_btn = gtk4::Button::with_label("▶ Ascolta audio");
+                    play_btn.add_css_class("confluo-cmd-chip");
+                    let ext_btn = gtk4::Button::from_icon_name("external-link-symbolic");
+                    ext_btn.add_css_class("flat");
+                    ext_btn.set_tooltip_text(Some("Apri nel player di sistema"));
+                    let name_lbl = gtk4::Label::new(Some(
+                        msg.filename.as_deref().unwrap_or(&msg.body),
+                    ));
+                    name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                    name_lbl.set_max_width_chars(30);
+                    name_lbl.set_halign(gtk4::Align::Start);
+                    row.append(&play_btn);
+                    row.append(&ext_btn);
+                    media_box.append(&name_lbl);
+                    media_box.append(&row);
+                    bubble.append(&media_box);
+
+                    {
+                        let ctx_bg = self.ctx.clone();
+                        let mxc = mxc_url.clone();
+                        let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                        let mime = msg.mime_type.clone();
+                        let box_ref = media_box.clone();
+                        let btn_ref = play_btn.clone();
+                        play_btn.connect_clicked(move |_| {
+                            btn_ref.set_sensitive(false);
+                            btn_ref.set_label("Download…");
+                            let ctx_dl = ctx_bg.clone();
+                            let ctx_err = ctx_bg.clone();
+                            let mxc_dl = mxc.clone();
+                            let fname_dl = fname.clone();
+                            let mime_dl = mime.clone();
+                            let box_ui = box_ref.clone();
+                            let btn_ui = btn_ref.clone();
+                            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                            ctx_bg.runtime.spawn(async move {
+                                let res = fetch_or_cached_media(ctx_dl, mxc_dl, fname_dl, mime_dl).await;
+                                let _ = tx.send(res);
+                            });
+                            gtk4::glib::spawn_future_local(async move {
+                                if let Some(res) = rx.recv().await {
+                                    match res {
+                                        Ok(path) => {
+                                            while let Some(c) = box_ui.first_child() {
+                                                box_ui.remove(&c);
+                                            }
+                                            let media = gtk4::MediaFile::for_filename(&path);
+                                            media.play();
+                                            let controls = gtk4::MediaControls::new(Some(&media));
+                                            controls.set_size_request(260, -1);
+                                            box_ui.append(&controls);
+
+                                            let open_ext = gtk4::Button::with_label("Apri nel player di sistema");
+                                            open_ext.add_css_class("flat");
+                                            open_ext.set_halign(gtk4::Align::Start);
+                                            let p = path.clone();
+                                            open_ext.connect_clicked(move |_| open_file_externally(&p));
+                                            box_ui.append(&open_ext);
+                                        }
+                                        Err(err) => {
+                                            btn_ui.set_sensitive(true);
+                                            btn_ui.set_label("▶ Ascolta audio");
+                                            ctx_err.emit(UiEvent::ErrorToast(format!("Errore audio: {err}")));
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    {
+                        let ctx_bg = self.ctx.clone();
+                        let mxc = mxc_url.clone();
+                        let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                        let mime = msg.mime_type.clone();
+                        ext_btn.connect_clicked(move |_| {
+                            let ctx_dl = ctx_bg.clone();
+                            let mxc_dl = mxc.clone();
+                            let fname_dl = fname.clone();
+                            let mime_dl = mime.clone();
+                            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                            ctx_bg.runtime.spawn(async move {
+                                let res = fetch_or_cached_media(ctx_dl, mxc_dl, fname_dl, mime_dl).await;
+                                let _ = tx.send(res);
+                            });
+                            let ctx_err = ctx_bg.clone();
+                            gtk4::glib::spawn_future_local(async move {
+                                if let Some(res) = rx.recv().await {
+                                    match res {
+                                        Ok(path) => open_file_externally(&path),
+                                        Err(err) => ctx_err.emit(UiEvent::ErrorToast(format!("Errore audio: {err}"))),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+                MessageKind::File => {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let open_btn = gtk4::Button::with_label(&format!(
+                        "📎 {}",
+                        msg.filename.as_deref().unwrap_or(&msg.body)
+                    ));
+                    open_btn.add_css_class("confluo-cmd-chip");
+                    row.append(&open_btn);
+                    bubble.append(&row);
+
+                    let ctx_bg = self.ctx.clone();
+                    let mxc = mxc_url.clone();
+                    let fname = msg.filename.clone().or_else(|| Some(msg.body.clone()));
+                    let mime = msg.mime_type.clone();
+                    open_btn.connect_clicked(move |_| {
+                        let ctx_dl = ctx_bg.clone();
+                        let mxc_dl = mxc.clone();
+                        let fname_dl = fname.clone();
+                        let mime_dl = mime.clone();
+                        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<std::path::PathBuf, String>>();
+                        ctx_bg.runtime.spawn(async move {
+                            let res = fetch_or_cached_media(ctx_dl, mxc_dl, fname_dl, mime_dl).await;
+                            let _ = tx.send(res);
+                        });
+                        let ctx_err = ctx_bg.clone();
+                        gtk4::glib::spawn_future_local(async move {
+                            if let Some(res) = rx.recv().await {
+                                match res {
+                                    Ok(path) => open_file_externally(&path),
+                                    Err(err) => ctx_err.emit(UiEvent::ErrorToast(format!("Errore file: {err}"))),
+                                }
+                            }
+                        });
+                    });
+                }
+                _ => {
+                    let body_lbl = gtk4::Label::new(Some(&msg.body));
+                    body_lbl.set_wrap(true);
+                    body_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                    body_lbl.set_max_width_chars(58);
+                    body_lbl.set_xalign(0.0);
+                    body_lbl.set_selectable(true);
+                    bubble.append(&body_lbl);
+                }
+            }
+        } else {
+            let display_body = match msg.kind {
+                MessageKind::Image => format!("🖼️ {}", msg.body),
+                MessageKind::Video => format!("🎬 {}", msg.body),
+                MessageKind::Audio => format!("🎵 {}", msg.body),
+                MessageKind::File => format!("📎 {}", msg.body),
+                _ => msg.body.clone(),
+            };
+            let body_lbl = gtk4::Label::new(Some(&display_body));
+            body_lbl.set_wrap(true);
+            body_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            body_lbl.set_max_width_chars(58);
+            body_lbl.set_xalign(0.0);
+            body_lbl.set_selectable(true);
+            bubble.append(&body_lbl);
+        }
 
         if msg.kind == MessageKind::Audio {
             if let (Some(event_id), Some(media_url)) =
@@ -2136,6 +2468,86 @@ fn make_filter_chip(net: Option<BridgeNetwork>, active: bool) -> gtk4::Button {
     }
     btn.set_child(Some(&hbox));
     btn
+}
+
+fn extension_for_media(filename: Option<&str>, mime_type: Option<&str>) -> &'static str {
+    if let Some(name) = filename {
+        let lower = name.to_lowercase();
+        for ext in [
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "mov", "webm", "mkv", "avi",
+            "mp3", "ogg", "opus", "wav", "m4a", "flac", "pdf", "zip", "txt",
+        ] {
+            if lower.ends_with(&format!(".{ext}")) {
+                return ext;
+            }
+        }
+    }
+    match mime_type.unwrap_or("").to_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/wav" => "wav",
+        "audio/mp4" => "m4a",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    }
+}
+
+fn media_cache_path(
+    mxc_url: &str,
+    filename: Option<&str>,
+    mime_type: Option<&str>,
+) -> std::path::PathBuf {
+    let dir = gtk4::glib::user_cache_dir().join("confluo").join("media");
+    let safe_key: String = mxc_url
+        .trim_start_matches("mxc://")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let ext = extension_for_media(filename, mime_type);
+    dir.join(format!("{safe_key}.{ext}"))
+}
+
+async fn fetch_or_cached_media(
+    ctx: AppContext,
+    mxc_url: String,
+    filename: Option<String>,
+    mime_type: Option<String>,
+) -> Result<std::path::PathBuf, String> {
+    let path = media_cache_path(&mxc_url, filename.as_deref(), mime_type.as_deref());
+    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Ok(path);
+    }
+    let creds = ctx
+        .data
+        .lock()
+        .unwrap()
+        .credentials
+        .clone()
+        .ok_or_else(|| "Sessione non autenticata".to_string())?;
+    let bytes = ctx
+        .matrix
+        .download_media(&creds, &mxc_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn open_file_externally(path: &std::path::Path) {
+    let uri = gio::File::for_path(path).uri();
+    let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
 }
 
 fn format_file_size(bytes: usize) -> String {

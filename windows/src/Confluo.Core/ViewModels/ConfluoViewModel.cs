@@ -1049,6 +1049,81 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         }
     }
 
+    public async Task<string> DownloadMediaToCacheAsync(
+        ChatMessage message,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(message.MediaMxcUri))
+        {
+            throw new InvalidOperationException("Allegato senza URI mxc://.");
+        }
+
+        var cacheDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Confluo",
+            "MediaCache");
+        Directory.CreateDirectory(cacheDir);
+
+        var safeKey = new string(message.MediaMxcUri
+            .TrimStart('m', 'x', 'c', ':', '/')
+            .Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_')
+            .ToArray());
+        var ext = ResolveMediaExtension(message.FileName, message.MimeType, message.Kind);
+        var targetPath = Path.Combine(cacheDir, $"{safeKey}.{ext}");
+
+        if (File.Exists(targetPath) && new FileInfo(targetPath).Length > 0)
+        {
+            return targetPath;
+        }
+
+        var bytes = await _matrixClient.DownloadMediaAsync(message.MediaMxcUri, cancellationToken);
+        if (bytes is null || bytes.Length == 0)
+        {
+            throw new InvalidOperationException("Download media vuoto o non autorizzato.");
+        }
+
+        var tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+        await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken);
+        File.Move(tempPath, targetPath, overwrite: true);
+        return targetPath;
+    }
+
+    private static string ResolveMediaExtension(string? fileName, string? mimeType, MessageKind kind)
+    {
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            var ext = Path.GetExtension(fileName).TrimStart('.');
+            if (ext.Length is > 0 and <= 10 && ext.All(char.IsLetterOrDigit))
+            {
+                return ext.ToLowerInvariant();
+            }
+        }
+
+        return mimeType?.ToLowerInvariant() switch
+        {
+            "image/jpeg" or "image/jpg" => "jpg",
+            "image/png" => "png",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "video/mp4" => "mp4",
+            "video/webm" => "webm",
+            "video/quicktime" => "mov",
+            "video/x-matroska" => "mkv",
+            "audio/ogg" or "audio/opus" => "ogg",
+            "audio/mpeg" => "mp3",
+            "audio/mp4" or "audio/aac" or "audio/m4a" => "m4a",
+            "audio/wav" or "audio/x-wav" => "wav",
+            "application/pdf" => "pdf",
+            _ => kind switch
+            {
+                MessageKind.Image => "png",
+                MessageKind.Video => "mp4",
+                MessageKind.Audio => "ogg",
+                _ => "bin",
+            },
+        };
+    }
+
     public async Task SendReactionAsync(ChatMessage target, string emoji, CancellationToken cancellationToken = default)
     {
         if (ActiveRoom is null || string.IsNullOrEmpty(target.EventId))

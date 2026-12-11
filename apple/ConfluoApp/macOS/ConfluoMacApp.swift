@@ -10,6 +10,7 @@ struct ConfluoMacApp: App {
     @State private var showNewChatSheet: Bool = false
     @State private var focusSearchTrigger: Int = 0
     @State private var selectedSection: MacSection = .inbox
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some Scene {
         WindowGroup(id: "main") {
@@ -17,11 +18,12 @@ struct ConfluoMacApp: App {
                 store: store,
                 selectedSection: $selectedSection,
                 showNewChatSheet: $showNewChatSheet,
+                columnVisibility: $columnVisibility,
                 focusSearchTrigger: focusSearchTrigger
             )
             .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
             .tint(ConfluoColors.primary)
-            .frame(minWidth: 920, minHeight: 620)
+            .frame(minWidth: 520, minHeight: 500)
             .task {
                 configureNotifications()
                 await store.restoreSession()
@@ -40,9 +42,19 @@ struct ConfluoMacApp: App {
 
                 Button("Cerca conversazioni") {
                     selectedSection = .inbox
+                    if columnVisibility == .detailOnly {
+                        columnVisibility = .doubleColumn
+                    }
                     focusSearchTrigger += 1
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button("Mostra/Nascondi inbox") {
+                    withAnimation {
+                        columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                    }
+                }
+                .keyboardShortcut("b", modifiers: .command)
             }
 
             CommandMenu("Navigazione") {
@@ -134,6 +146,7 @@ private struct ConfluoMacRootView: View {
     @Bindable var store: ConfluoStore
     @Binding var selectedSection: MacSection
     @Binding var showNewChatSheet: Bool
+    @Binding var columnVisibility: NavigationSplitViewVisibility
     let focusSearchTrigger: Int
 
     var body: some View {
@@ -143,9 +156,9 @@ private struct ConfluoMacRootView: View {
             } else if !store.isAuthenticated {
                 LoginView(store: store)
             } else {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
                     networkSidebarRail
-                        .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
+                        .navigationSplitViewColumnWidth(min: 150, ideal: 190, max: 240)
                 } content: {
                     switch selectedSection {
                     case .inbox:
@@ -156,12 +169,12 @@ private struct ConfluoMacRootView: View {
                         ) { room in
                             store.selectRoom(room.id)
                         }
-                        .navigationSplitViewColumnWidth(min: 280, ideal: 330, max: 420)
+                        .navigationSplitViewColumnWidth(min: 200, ideal: 270, max: 400)
                     case .bridges:
                         BridgesHubView(store: store) { botRoom in
                             store.selectRoom(botRoom.id)
                         }
-                        .navigationSplitViewColumnWidth(min: 340, ideal: 420, max: 540)
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 360, max: 520)
                     }
                 } detail: {
                     if let room = store.activeRoom {
