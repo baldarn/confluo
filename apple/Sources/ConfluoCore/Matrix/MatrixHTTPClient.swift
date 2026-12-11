@@ -473,7 +473,7 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
 
     public func userExists(userId: String) async -> Bool? {
         guard let creds = activeCredentials,
-              let base = URL(string: creds.homeserverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))) else {
+              let base = URL(string: creds.homeserverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))) else {
             return nil
         }
         let encoded = encodePathSegment(userId)
