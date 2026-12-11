@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,10 +115,15 @@ fun BridgesScreen(
     onSendWizardCommand: (String) -> Unit,
     onRetryWizard: () -> Unit = {},
     onCloseWizard: () -> Unit,
+    onRefreshProvisioning: () -> Unit = {},
 ) {
+    LaunchedEffect(Unit) {
+        onRefreshProvisioning()
+    }
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<BridgeCategory?>(null) }
     var aiDisconnectTarget by remember { mutableStateOf<BridgeStatus?>(null) }
+    var activationRequiredTarget by remember { mutableStateOf<BridgeStatus?>(null) }
     val displayCategories = remember {
         listOf(
             BridgeCategory.MESSAGING,
@@ -141,13 +147,16 @@ fun BridgesScreen(
                 .filter { it.network.category == cat }
                 .sortedWith(
                     compareBy<BridgeStatus> { it.isWorkInProgress }
+                        .thenBy { it.requiresServerActivation }
                         .thenBy { !it.isConnected },
                 )
             if (list.isEmpty()) null else cat to list
         }
     }
     val connectedCount = remember(bridges) { bridges.count { it.isConnected } }
-    val availableCount = remember(bridges) { bridges.count { !it.isConnected && !it.isWorkInProgress } }
+    val availableCount = remember(bridges) {
+        bridges.count { !it.isConnected && !it.isWorkInProgress && !it.requiresServerActivation }
+    }
 
     Scaffold(
         containerColor = ConfluoBackground,
@@ -289,6 +298,7 @@ fun BridgesScreen(
                             onConnectAiBot = onConnectAiBot,
                             onDisconnectAiBot = { aiDisconnectTarget = it },
                             onStartWizard = onStartWizard,
+                            onRequireServerActivation = { activationRequiredTarget = it },
                         )
                     }
                 }
@@ -303,6 +313,43 @@ fun BridgesScreen(
             onSwitchToLink = onSwitchWizardToLink,
             onRetry = onRetryWizard,
             onDismiss = onCloseWizard,
+        )
+    }
+
+    activationRequiredTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { activationRequiredTarget = null },
+            containerColor = ConfluoSurface,
+            titleContentColor = ConfluoTextPrimary,
+            textContentColor = ConfluoTextPrimary,
+            title = {
+                Text("${target.network.displayName} non attivo sul server", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "Il container per ${target.network.displayName} non risulta ancora attivo sul tuo server. " +
+                        "Attivalo prima dall'app desktop Confluo (Linux, macOS o Windows) oppure dal tuo server / Home Assistant; " +
+                        "una volta attivo potrai collegarlo e gestirlo anche da qui.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRefreshProvisioning()
+                        activationRequiredTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                ) {
+                    Text("Ricontrolla", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activationRequiredTarget = null }) {
+                    Text("Chiudi", color = ConfluoTextSecondary)
+                }
+            },
         )
     }
 
@@ -391,9 +438,11 @@ private fun BridgeAccountCard(
     onConnectAiBot: (botUserId: String, displayName: String) -> Unit,
     onDisconnectAiBot: (BridgeStatus) -> Unit,
     onStartWizard: (BridgeStatus) -> Unit,
+    onRequireServerActivation: (BridgeStatus) -> Unit,
 ) {
     val border = when {
         bridge.isConnected -> BorderStroke(1.dp, ConfluoSuccess.copy(alpha = 0.55f))
+        bridge.requiresServerActivation -> BorderStroke(1.dp, ConfluoTextSecondary.copy(alpha = 0.25f))
         !bridge.isWorkInProgress -> BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.4f))
         else -> null
     }
@@ -404,6 +453,9 @@ private fun BridgeAccountCard(
 
     val cardAction: (() -> Unit)? = when {
         bridge.isWorkInProgress -> null
+        bridge.requiresServerActivation -> {
+            { onRequireServerActivation(bridge) }
+        }
         bridge.network.category == BridgeCategory.AI -> {
             if (bridge.isConnected && bridge.roomId != null) {
                 { onOpenBotRoom(bridge.roomId) }
@@ -422,7 +474,13 @@ private fun BridgeAccountCard(
         border = border,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (bridge.isWorkInProgress) 0.5f else 1f)
+            .alpha(
+                when {
+                    bridge.isWorkInProgress -> 0.5f
+                    bridge.requiresServerActivation -> 0.72f
+                    else -> 1f
+                },
+            )
             .then(
                 if (cardAction != null) {
                     Modifier.clickable(onClick = cardAction)
@@ -510,6 +568,23 @@ private fun BridgeAccountCard(
                             )
                         }
                     }
+                    bridge.requiresServerActivation -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ConfluoTextSecondary.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Solo desktop / server",
+                                color = ConfluoTextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     !bridge.isWorkInProgress -> {
                         Box(
                             modifier = Modifier
@@ -549,6 +624,21 @@ private fun BridgeAccountCard(
                         Text(
                             text = "In arrivo",
                             color = ConfluoWarning,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                bridge.requiresServerActivation -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ConfluoTextSecondary.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Da attivare",
+                            color = ConfluoTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )

@@ -716,6 +716,7 @@ private fun ConfluoRootContent(
                 onSendWizardCommand = vm::runWizardCommand,
                 onRetryWizard = vm::retryWizard,
                 onCloseWizard = vm::closeBridgeWizard,
+                onRefreshProvisioning = vm::refreshBridgeProvisioning,
             )
         }
 

@@ -1438,6 +1438,36 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     public Task<IReadOnlyList<UserSearchHit>> SearchUsersAsync(string query, CancellationToken cancellationToken = default) =>
         _matrixClient.SearchUsersAsync(query, 20, cancellationToken);
 
+    public async Task<bool?> IsBridgeProvisionedAsync(BridgeNetwork network, CancellationToken cancellationToken = default)
+    {
+        var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return null;
+        }
+
+        var info = network.GetInfo();
+        var prefixes = info.BotLocalpartPrefixes.Count > 0
+            ? info.BotLocalpartPrefixes
+            : new[] { $"{network.ToString().ToLowerInvariant()}bot" };
+
+        var sawUnknown = false;
+        foreach (var prefix in prefixes)
+        {
+            var exists = await _matrixClient.UserExistsAsync($"@{prefix}:{domain}", cancellationToken);
+            if (exists == true)
+            {
+                return true;
+            }
+            if (exists is null)
+            {
+                sawUnknown = true;
+            }
+        }
+
+        return sawUnknown ? null : false;
+    }
+
     public async Task<ChatRoomSummary?> OpenOrCreateDirectRoomAsync(
         string targetUserId,
         CancellationToken cancellationToken = default)

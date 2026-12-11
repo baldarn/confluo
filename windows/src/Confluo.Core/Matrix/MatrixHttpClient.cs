@@ -673,6 +673,39 @@ public sealed class MatrixHttpClient : IMatrixClient
         return results;
     }
 
+    public async Task<bool?> UserExistsAsync(
+        string userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var request = CreateAuthedRequest(
+                HttpMethod.Get,
+                $"/_matrix/client/v3/profile/{Uri.EscapeDataString(userId.Trim())}");
+            using var response = await _http.SendAsync(request, cts.Token);
+            if (response.IsSuccessStatusCode)
+            {
+                return true;
+            }
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return false;
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<string> CreateDirectRoomAsync(
         string targetUserId,
         CancellationToken cancellationToken = default)

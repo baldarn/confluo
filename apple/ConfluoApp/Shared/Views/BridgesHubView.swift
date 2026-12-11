@@ -11,12 +11,22 @@ public struct BridgesHubView: View {
     @State private var installingSourceName: String? = nil
     @State private var installingStatusMessage: String = ""
     @State private var installErrorMessage: String? = nil
+    @State private var activationRequiredTarget: BridgeStatus? = nil
     #if os(macOS)
-    @State private var pendingTelegramInstall: (status: BridgeStatus, scriptPath: String)? = nil
+    @State private var pendingTelegramInstall: (status: BridgeStatus, target: BackendSetupTarget)? = nil
     @State private var telegramApiId: String = ""
     @State private var telegramApiHash: String = ""
     @State private var telegramCredsError: String? = nil
     #endif
+
+    private func canProvision(_ network: BridgeNetwork) -> Bool {
+        #if os(macOS)
+        return resolveManageableBackendTarget() != nil
+            && BackendSetupRunner.dockerProfile(for: network) != nil
+        #else
+        return false
+        #endif
+    }
 
     private let displayCategories: [BridgeCategory] = [.messaging, .social, .marketplace, .ai]
 
@@ -45,6 +55,9 @@ public struct BridgesHubView: View {
             let items = statuses
                 .filter { $0.network.category == category }
                 .sorted { lhs, rhs in
+                    let lhsBlocked = !canProvision(lhs.network) && lhs.requiresServerActivation
+                    let rhsBlocked = !canProvision(rhs.network) && rhs.requiresServerActivation
+                    if lhsBlocked != rhsBlocked { return !lhsBlocked }
                     if lhs.isConnected != rhs.isConnected { return lhs.isConnected }
                     return lhs.network.displayName < rhs.network.displayName
                 }
@@ -123,7 +136,10 @@ public struct BridgesHubView: View {
                             spacing: 12
                         ) {
                             ForEach(statuses) { status in
-                                SourceCardView(status: status) {
+                                SourceCardView(
+                                    status: status,
+                                    needsExternalActivation: !canProvision(status.network) && status.requiresServerActivation
+                                ) {
                                     handleSourceTap(status)
                                 }
                             }
@@ -135,6 +151,9 @@ public struct BridgesHubView: View {
             .padding(.vertical, 16)
         }
         .background(ConfluoColors.background)
+        .task {
+            await store.refreshBridgeProvisioning()
+        }
         .sheet(item: Binding(
             get: { store.sourceWizardState },
             set: { if $0 == nil { store.closeSourceWizard() } }
@@ -176,6 +195,23 @@ public struct BridgesHubView: View {
             Button("OK", role: .cancel) { installErrorMessage = nil }
         } message: {
             Text(installErrorMessage ?? "")
+        }
+        .alert(
+            "\(activationRequiredTarget?.network.displayName ?? "Sorgente") non attivo sul server",
+            isPresented: Binding(
+                get: { activationRequiredTarget != nil },
+                set: { if !$0 { activationRequiredTarget = nil } }
+            )
+        ) {
+            Button("Ricontrolla") {
+                activationRequiredTarget = nil
+                Task { await store.refreshBridgeProvisioning() }
+            }
+            Button("Chiudi", role: .cancel) {
+                activationRequiredTarget = nil
+            }
+        } message: {
+            Text("Il container per \(activationRequiredTarget?.network.displayName ?? "questa sorgente") non risulta ancora attivo sul tuo server. Attivalo prima dall'app desktop Confluo (Linux, macOS o Windows) oppure dal tuo server / Home Assistant; una volta attivo potrai collegarlo e gestirlo anche da qui.")
         }
         #if os(macOS)
         .sheet(isPresented: Binding(
@@ -238,9 +274,9 @@ public struct BridgesHubView: View {
                     let hash = telegramApiHash.trimmingCharacters(in: .whitespacesAndNewlines)
                     pendingTelegramInstall = nil
                     telegramCredsError = nil
-                    installLocalProfile(
+                    installProfile(
                         status: pending.status,
-                        scriptPath: pending.scriptPath,
+                        target: pending.target,
                         profile: "telegram",
                         telegramApiId: id,
                         telegramApiHash: hash
@@ -253,9 +289,23 @@ public struct BridgesHubView: View {
         .frame(width: 460)
     }
 
-    private func installLocalProfile(
+    private func resolveManageableBackendTarget() -> BackendSetupTarget? {
+        let isSsh = UserDefaults.standard.bool(forKey: "confluo.backendIsSsh")
+        let sshHost = (UserDefaults.standard.string(forKey: "confluo.backendSshHost") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if isSsh && !sshHost.isEmpty {
+            return .sshRemote(destination: sshHost, remoteScript: "~/confluo/backend/confluo_setup.py")
+        }
+        if let scriptPath = BackendSetupRunner.locateLocalSetupScript(),
+           BackendSetupRunner.isLocalBackendConfigured(scriptPath: scriptPath) {
+            return .localDocker(scriptPath: scriptPath)
+        }
+        return nil
+    }
+
+    private func installProfile(
         status: BridgeStatus,
-        scriptPath: String,
+        target: BackendSetupTarget,
         profile: String,
         telegramApiId: String = "",
         telegramApiHash: String = ""
@@ -265,7 +315,7 @@ public struct BridgesHubView: View {
         Task { @MainActor in
             do {
                 try await BackendSetupRunner.addProfile(
-                    target: .localDocker(scriptPath: scriptPath),
+                    target: target,
                     profile: profile,
                     telegramApiId: telegramApiId,
                     telegramApiHash: telegramApiHash
@@ -279,6 +329,7 @@ public struct BridgesHubView: View {
                     }
                 }
                 installingSourceName = nil
+                await store.refreshBridgeProvisioning()
                 proceedOpenSource(status)
             } catch {
                 installingSourceName = nil
@@ -294,17 +345,20 @@ public struct BridgesHubView: View {
         if !status.isConnected,
            status.roomId == nil,
            let profile = BackendSetupRunner.dockerProfile(for: status.network),
-           let scriptPath = BackendSetupRunner.locateLocalSetupScript(),
-           BackendSetupRunner.isLocalBackendConfigured(scriptPath: scriptPath) {
+           let target = resolveManageableBackendTarget() {
             if status.network == .telegram {
                 telegramCredsError = nil
-                pendingTelegramInstall = (status: status, scriptPath: scriptPath)
+                pendingTelegramInstall = (status: status, target: target)
             } else {
-                installLocalProfile(status: status, scriptPath: scriptPath, profile: profile)
+                installProfile(status: status, target: target, profile: profile)
             }
             return
         }
         #endif
+        if !canProvision(status.network) && status.requiresServerActivation {
+            activationRequiredTarget = status
+            return
+        }
         proceedOpenSource(status)
     }
 
@@ -366,9 +420,22 @@ public struct BridgesHubView: View {
 
 private struct SourceCardView: View {
     let status: BridgeStatus
+    let needsExternalActivation: Bool
     let onTap: () -> Void
 
+    private var displaySummary: String {
+        if !needsExternalActivation && status.requiresServerActivation {
+            return status.network.category == .ai
+                ? "Attiva l'assistente AI nella tua Inbox"
+                : "Tocca per attivare e collegare"
+        }
+        return status.summary
+    }
+
     private var actionTitle: String {
+        if needsExternalActivation {
+            return "Da attivare su server"
+        }
         if status.network.category == .ai {
             return status.isConnected ? "Apri chat" : "Attiva"
         }
@@ -376,6 +443,9 @@ private struct SourceCardView: View {
     }
 
     private var actionSymbol: String {
+        if needsExternalActivation {
+            return "desktopcomputer"
+        }
         if status.network.category == .ai {
             return status.isConnected ? "bubble.left.and.bubble.right.fill" : "sparkles"
         }
@@ -392,7 +462,7 @@ private struct SourceCardView: View {
                         Text(status.network.displayName)
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(ConfluoColors.textPrimary)
-                        Text(status.summary)
+                        Text(displaySummary)
                             .font(.caption)
                             .foregroundStyle(ConfluoColors.textSecondary)
                             .lineLimit(1)
@@ -407,13 +477,22 @@ private struct SourceCardView: View {
                     .font(.caption.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .foregroundStyle(status.isConnected ? ConfluoColors.textPrimary : .white)
+                    .foregroundStyle(
+                        needsExternalActivation
+                            ? ConfluoColors.textSecondary
+                            : (status.isConnected ? ConfluoColors.textPrimary : .white)
+                    )
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(status.isConnected ? ConfluoColors.surfaceElevated : ConfluoColors.primary)
+                            .fill(
+                                (status.isConnected || needsExternalActivation)
+                                    ? ConfluoColors.surfaceElevated
+                                    : ConfluoColors.primary
+                            )
                     )
             }
             .padding(14)
+            .opacity(needsExternalActivation ? 0.72 : 1.0)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(ConfluoColors.surface)
@@ -430,7 +509,11 @@ private struct SourceCardView: View {
     }
 
     private var statusPill: some View {
-        Text(status.isConnected ? "Collegata" : "Disponibile")
+        Text(
+            status.isConnected
+                ? "Collegata"
+                : (needsExternalActivation ? "Solo server" : "Disponibile")
+        )
             .font(.caption2.weight(.bold))
             .foregroundStyle(status.isConnected ? ConfluoColors.success : ConfluoColors.textSecondary)
             .padding(.horizontal, 8)

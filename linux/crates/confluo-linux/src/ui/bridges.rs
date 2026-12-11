@@ -420,8 +420,81 @@ impl BridgesView {
                     return;
                 }
             }
+            if bot_room_id.is_none() {
+                self.check_remote_bridge_then_open(network, is_connected, bot_room_id);
+                return;
+            }
         }
         self.proceed_source_click(network, is_connected, bot_room_id);
+    }
+
+    fn check_remote_bridge_then_open(
+        &self,
+        network: BridgeNetwork,
+        is_connected: bool,
+        bot_room_id: Option<String>,
+    ) {
+        let creds = {
+            let data = self.ctx.data.lock().unwrap();
+            data.credentials.clone()
+        };
+        let Some(creds) = creds else {
+            self.proceed_source_click(network, is_connected, bot_room_id);
+            return;
+        };
+        let domain = creds.homeserver_domain().to_string();
+        if domain.is_empty() {
+            self.proceed_source_click(network, is_connected, bot_room_id);
+            return;
+        }
+        let prefixes: Vec<String> = network
+            .bot_localpart_prefixes()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        if prefixes.is_empty() {
+            self.proceed_source_click(network, is_connected, bot_room_id);
+            return;
+        }
+
+        let matrix = self.ctx.matrix.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<bool>>();
+        self.ctx.runtime.spawn(async move {
+            let mut saw_unknown = false;
+            for prefix in prefixes {
+                let user_id = format!("@{prefix}:{domain}");
+                match matrix.user_exists(&creds, &user_id).await {
+                    Some(true) => {
+                        let _ = tx.send(Some(true));
+                        return;
+                    }
+                    Some(false) => {}
+                    None => saw_unknown = true,
+                }
+            }
+            let _ = tx.send(if saw_unknown { None } else { Some(false) });
+        });
+
+        let view_clone = self.clone_handle();
+        gtk4::glib::spawn_future_local(async move {
+            match rx.await {
+                Ok(Some(false)) => {
+                    let alert = adw::AlertDialog::new(
+                        Some(&format!("{} non attivo sul server", network.display_name())),
+                        Some(&format!(
+                            "Il container per {} non risulta ancora attivo sul tuo server. Attivalo dal server o da Home Assistant, poi riprova.",
+                            network.display_name()
+                        )),
+                    );
+                    alert.add_response("close", "Chiudi");
+                    alert.set_default_response(Some("close"));
+                    alert.present(Some(&view_clone.root));
+                }
+                _ => {
+                    view_clone.proceed_source_click(network, is_connected, bot_room_id);
+                }
+            }
+        });
     }
 
     fn resolve_manageable_backend_target(&self) -> Option<SetupTarget> {

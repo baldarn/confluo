@@ -56,6 +56,7 @@ import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import org.matrix.rustcomponents.sdk.AttachmentKind
 import org.matrix.rustcomponents.sdk.AudioInfo
@@ -418,6 +419,8 @@ class MatrixClientManager(
     private val _bridgeStatuses = MutableStateFlow<List<BridgeStatus>>(emptyList())
     val bridgeStatuses: StateFlow<List<BridgeStatus>> = _bridgeStatuses.asStateFlow()
 
+    private val provisionedNetworks = MutableStateFlow<Map<BridgeNetwork, Boolean>>(emptyMap())
+
     private val _initialSyncState = MutableStateFlow(InitialSyncState())
     val initialSyncState: StateFlow<InitialSyncState> = _initialSyncState.asStateFlow()
 
@@ -726,6 +729,7 @@ class MatrixClientManager(
         _initialSyncState.value = InitialSyncState()
         if (clearAccount) {
             disconnectedBridges.value = emptySet()
+            provisionedNetworks.value = emptyMap()
             _bridgeStatuses.value = emptyList()
             _currentUserId.value = null
             _isLoggedIn.value = false
@@ -1702,6 +1706,88 @@ class MatrixClientManager(
         BridgeNetwork.MUSE,
     )
 
+    suspend fun refreshBridgeProvisioning() = withContext(Dispatchers.IO) {
+        val saved = sessionStore.loadSession() ?: return@withContext
+        val server = saved.homeserverUrl.trim().removeSuffix("/")
+        val token = saved.accessToken.trim()
+        val domain = _homeserverDomain.value.trim()
+        if (server.isEmpty() || token.isEmpty() || domain.isEmpty()) return@withContext
+
+        val currentStatuses = _bridgeStatuses.value.associateBy { it.network }
+        val candidates = BridgeNetwork.entries.filter { net ->
+            if (net == BridgeNetwork.MATRIX) return@filter false
+            val st = currentStatuses[net]
+            st == null || (!st.isConnected && st.roomId == null && !st.isWorkInProgress)
+        }
+        if (candidates.isEmpty()) return@withContext
+
+        val semaphore = Semaphore(4)
+        val probed: List<Pair<BridgeNetwork, Boolean?>> = coroutineScope {
+            candidates.map { net ->
+                async {
+                    semaphore.withPermit {
+                        net to probeNetworkProvisioned(server, token, domain, net)
+                    }
+                }
+            }.awaitAll()
+        }
+        val updates = probed.mapNotNull { (net, value) -> value?.let { net to it } }
+        val currentSession = sessionStore.loadSession()
+        if (updates.isNotEmpty() &&
+            currentSession?.accessToken?.trim() == token &&
+            _homeserverDomain.value.trim() == domain
+        ) {
+            provisionedNetworks.update { prev -> prev + updates }
+            updateBridgeStatuses(_rooms.value)
+        }
+    }
+
+    private fun probeNetworkProvisioned(
+        server: String,
+        accessToken: String,
+        domain: String,
+        network: BridgeNetwork,
+    ): Boolean? {
+        val prefixes = network.botLocalpartPrefixes.ifEmpty {
+            listOf("${network.name.lowercase()}bot")
+        }
+        var sawUnknown = false
+        for (prefix in prefixes) {
+            when (probeMatrixUserExists(server, accessToken, "@$prefix:$domain")) {
+                true -> return true
+                false -> Unit
+                null -> sawUnknown = true
+            }
+        }
+        return if (sawUnknown) null else false
+    }
+
+    private fun probeMatrixUserExists(
+        server: String,
+        accessToken: String,
+        userId: String,
+    ): Boolean? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedUser = URLEncoder.encode(userId, "UTF-8").replace("+", "%20")
+            conn = (URL("$server/_matrix/client/v3/profile/$encodedUser").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            when (conn.responseCode) {
+                in 200..299 -> true
+                404 -> false
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun updateBridgeStatuses(summaries: List<ChatRoomSummary>) {
         val activeAutoJoinNetworks = synchronized(attemptedAutoJoinRooms) {
             pendingAutoJoinNetworks.values.toSet()
@@ -1712,6 +1798,7 @@ class MatrixClientManager(
             readyNetworks = readyNetworks,
             disconnectedNetworks = disconnectedBridges.value,
             autoJoiningNetworks = activeAutoJoinNetworks,
+            provisionedNetworks = provisionedNetworks.value,
             nowMs = System.currentTimeMillis(),
         )
         _bridgeStatuses.value = statuses
@@ -2802,6 +2889,7 @@ internal fun buildBridgeStatuses(
     readyNetworks: Set<BridgeNetwork>,
     disconnectedNetworks: Set<BridgeNetwork> = emptySet(),
     autoJoiningNetworks: Set<BridgeNetwork> = emptySet(),
+    provisionedNetworks: Map<BridgeNetwork, Boolean> = emptyMap(),
     nowMs: Long = 0L,
 ): List<BridgeStatus> {
     val botRooms = summaries.filter { it.isBridgeBotRoom || it.network.category == BridgeCategory.AI }
@@ -2862,6 +2950,11 @@ internal fun buildBridgeStatuses(
                     (nowMs - latestLoginTimestampMs) < INITIAL_SYNC_WAIT_MS
                 )
             val isBridgeSyncing = isLinked && net.category != BridgeCategory.AI && (isAutoJoining || isInitialSyncPending)
+            val isServerProvisioned: Boolean? = if (isPresent || isLinked) {
+                true
+            } else {
+                provisionedNetworks[net]
+            }
             val defaultBotName = net.botLocalpartPrefixes.firstOrNull() ?: "${net.name.lowercase()}bot"
             BridgeStatus(
                 network = net,
@@ -2870,6 +2963,7 @@ internal fun buildBridgeStatuses(
                 isConnected = isLinked,
                 isWorkInProgress = isWip,
                 isSyncing = isBridgeSyncing,
+                isServerProvisioned = isServerProvisioned,
                 summary = when {
                     isExplicitlyDisconnected -> "Scollegato • tocca per collegare"
                     isAutoJoining -> "Sincronizzazione chat in corso..."
@@ -2879,6 +2973,7 @@ internal fun buildBridgeStatuses(
                     matchingBot != null && net.category == BridgeCategory.AI -> "Assistente pronto"
                     matchingBot != null -> "Non collegato • tocca per collegare"
                     isWip -> "In arrivo"
+                    isServerProvisioned == false -> "Non attivo sul server • attiva da desktop o server"
                     else -> "Non collegato • tocca per collegare"
                 },
             )

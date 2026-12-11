@@ -119,6 +119,10 @@ public interface IMatrixClient : IDisposable
         int limit = 20,
         CancellationToken cancellationToken = default);
 
+    Task<bool?> UserExistsAsync(
+        string userId,
+        CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
+
     Task<string> CreateDirectRoomAsync(
         string targetUserId,
         CancellationToken cancellationToken = default);

@@ -471,6 +471,35 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
         }
     }
 
+    public func userExists(userId: String) async -> Bool? {
+        guard let creds = activeCredentials,
+              let base = URL(string: creds.homeserverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))) else {
+            return nil
+        }
+        let encoded = encodePathSegment(userId)
+        guard let url = URL(string: "\(base.absoluteString)/_matrix/client/v3/profile/\(encoded)") else {
+            return nil
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 5
+        request.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            switch http.statusCode {
+            case 200...299:
+                return true
+            case 404:
+                return false
+            default:
+                return nil
+            }
+        } catch {
+            return nil
+        }
+    }
+
     public func createDirectRoom(with userId: String) async throws -> String {
         let (base, _) = try requireSession()
         let url = base.appendingPathComponent("_matrix/client/v3/createRoom")

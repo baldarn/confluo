@@ -187,6 +187,7 @@ public protocol MatrixSessionProtocol: Sendable {
     func setRoomTag(roomId: String, tag: String, order: Double?) async throws
     func removeRoomTag(roomId: String, tag: String) async throws
     func searchUsers(query: String, limit: Int) async throws -> [UserSearchHit]
+    func userExists(userId: String) async -> Bool?
     func createDirectRoom(with userId: String) async throws -> String
     func joinRoom(roomIdOrAlias: String) async throws -> String
     func leaveRoom(roomId: String) async throws
@@ -205,4 +206,5 @@ public extension MatrixSessionProtocol {
 
     func leaveRoom(roomId: String) async throws {}
     func forgetRoom(roomId: String) async throws {}
+    func userExists(userId: String) async -> Bool? { nil }
 }

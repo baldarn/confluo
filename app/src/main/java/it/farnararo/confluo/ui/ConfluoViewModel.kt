@@ -1343,7 +1343,14 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshBridgeProvisioning() {
+        viewModelScope.launch {
+            manager.refreshBridgeProvisioning()
+        }
+    }
+
     fun startBridgeWizard(bridge: BridgeStatus) {
+        if (bridge.requiresServerActivation) return
         closeBridgeWizard()
         wizardStartMs = System.currentTimeMillis()
         if (bridge.isConnected) {

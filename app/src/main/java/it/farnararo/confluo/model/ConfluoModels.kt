@@ -537,8 +537,13 @@ data class BridgeStatus(
     val isConnected: Boolean,
     val isWorkInProgress: Boolean = false,
     val isSyncing: Boolean = false,
+    val isServerProvisioned: Boolean? = null,
     val summary: String,
-)
+) {
+    /** True when the homeserver confirmed the bridge bot user does not exist yet. */
+    val requiresServerActivation: Boolean
+        get() = !isConnected && !isWorkInProgress && isServerProvisioned == false
+}
 
 data class InitialSyncState(
     val isMatrixSyncing: Boolean = false,

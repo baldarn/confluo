@@ -400,6 +400,26 @@ public sealed partial class BridgesView : UserControl
                     await missingDialog.ShowAsync();
                     return false;
                 }
+                if (string.IsNullOrEmpty(bridge.RoomId) && _viewModel is not null)
+                {
+                    var provisioned = await _viewModel.IsBridgeProvisionedAsync(bridge.Network);
+                    if (provisioned == false)
+                    {
+                        var notProvisionedDialog = new ContentDialog
+                        {
+                            XamlRoot = XamlRoot,
+                            Title = $"{bridge.Network.GetInfo().DisplayName} non attivo sul server",
+                            Content = new TextBlock
+                            {
+                                Text = $"Il container per {bridge.Network.GetInfo().DisplayName} non risulta ancora attivo sul tuo server. Attivalo dal server o da Home Assistant, poi riprova.",
+                                TextWrapping = TextWrapping.Wrap,
+                            },
+                            CloseButtonText = "Chiudi",
+                        };
+                        await notProvisionedDialog.ShowAsync();
+                        return false;
+                    }
+                }
                 return true;
             }
             isSsh = false;

@@ -316,4 +316,61 @@ class BridgeStatusBuilderTest {
         assertFalse(email.isSyncing)
         assertEquals("Attivo • chat sincronizzate", email.summary)
     }
+
+    @Test
+    fun unprovisionedBridgeRequiresServerActivationWhenNotPresent() {
+        val statuses = buildBridgeStatuses(
+            summaries = emptyList(),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+            provisionedNetworks = mapOf(
+                BridgeNetwork.WHATSAPP to false,
+                BridgeNetwork.INSTAGRAM to true,
+            ),
+        )
+
+        val wa = statuses.first { it.network == BridgeNetwork.WHATSAPP }
+        assertEquals(false, wa.isServerProvisioned)
+        assertTrue(wa.requiresServerActivation)
+        assertEquals("Non attivo sul server • attiva da desktop o server", wa.summary)
+
+        val ig = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
+        assertEquals(true, ig.isServerProvisioned)
+        assertFalse(ig.requiresServerActivation)
+
+        val msg = statuses.first { it.network == BridgeNetwork.MESSENGER }
+        assertNull(msg.isServerProvisioned)
+        assertFalse(msg.requiresServerActivation)
+    }
+
+    @Test
+    fun existingBotRoomOverridesNegativeProvisioningMap() {
+        val igBotRoom = ChatRoomSummary(
+            id = "!ig-room:example.org",
+            displayName = "Instagram bridge bot",
+            lastMessage = "Use `help` for help",
+            lastTimestampMs = 2000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.INSTAGRAM,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@instagrambot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(igBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+            provisionedNetworks = mapOf(BridgeNetwork.INSTAGRAM to false),
+        )
+
+        val ig = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
+        assertEquals(true, ig.isServerProvisioned)
+        assertFalse(ig.requiresServerActivation)
+    }
 }

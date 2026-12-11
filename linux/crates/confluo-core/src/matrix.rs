@@ -222,6 +222,9 @@ pub trait MatrixSession: Send + Sync {
         creds: &SessionCredentials,
         room_id: &str,
     ) -> Result<(), MatrixError>;
+    async fn user_exists(&self, _creds: &SessionCredentials, _user_id: &str) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -812,6 +815,32 @@ impl MatrixSession for MatrixHttpClient {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string())
+    }
+
+    /// Checks whether a Matrix user (e.g. a bridge bot) is registered on the homeserver.
+    /// Returns `Some(true)` on 2xx, `Some(false)` on 404, and `None` on transient/network errors.
+    async fn user_exists(&self, creds: &SessionCredentials, user_id: &str) -> Option<bool> {
+        let base = normalize_homeserver_url(&creds.homeserver).ok()?;
+        let url = format!(
+            "{base}/_matrix/client/v3/profile/{}",
+            encode_segment(user_id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", Self::auth_header(creds))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        let status = resp.status();
+        if status.is_success() {
+            Some(true)
+        } else if status == reqwest::StatusCode::NOT_FOUND {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     async fn download_media(

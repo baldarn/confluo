@@ -61,4 +61,46 @@ final class SourceWizardTests: XCTestCase {
         XCTAssertEqual(SourceWizardParser.composePhoneNumber(dialCode: "+39", rawInput: "333 123 4567"), "+393331234567")
         XCTAssertEqual(SourceWizardParser.composePhoneNumber(dialCode: "+39", rawInput: "+41 79 123"), "+4179123")
     }
+
+    func testBridgeStatusRequiresServerActivation() {
+        let unprovisioned = BridgeStatus(
+            network: .whatsapp,
+            botUserId: "@whatsappbot:example.org",
+            roomId: nil,
+            isConnected: false,
+            isServerProvisioned: false,
+            summary: "Non attivo sul server"
+        )
+        XCTAssertTrue(unprovisioned.requiresServerActivation)
+
+        let provisioned = BridgeStatus(
+            network: .whatsapp,
+            botUserId: "@whatsappbot:example.org",
+            roomId: nil,
+            isConnected: false,
+            isServerProvisioned: true,
+            summary: "Tocca per collegare"
+        )
+        XCTAssertFalse(provisioned.requiresServerActivation)
+
+        let unknown = BridgeStatus(
+            network: .whatsapp,
+            botUserId: "@whatsappbot:example.org",
+            roomId: nil,
+            isConnected: false,
+            isServerProvisioned: nil,
+            summary: "Tocca per collegare"
+        )
+        XCTAssertFalse(unknown.requiresServerActivation)
+
+        let connected = BridgeStatus(
+            network: .whatsapp,
+            botUserId: "@whatsappbot:example.org",
+            roomId: "!r:example.org",
+            isConnected: true,
+            isServerProvisioned: false,
+            summary: "Attivo"
+        )
+        XCTAssertFalse(connected.requiresServerActivation)
+    }
 }

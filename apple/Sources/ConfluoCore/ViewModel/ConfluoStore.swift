@@ -85,6 +85,7 @@ public final class ConfluoStore {
     private var wizardRetriedCancel: Bool = false
     private var wizardIgnoredMsgIds: Set<String> = []
     private var disconnectedNetworks: Set<BridgeNetwork> = []
+    public private(set) var provisionedNetworks: [BridgeNetwork: Bool] = [:]
     private var hiddenLeavingRoomIdsByNetwork: [BridgeNetwork: Set<String>] = [:]
     private var cleanupTasksByNetwork: [BridgeNetwork: Task<Void, Never>] = [:]
 
@@ -311,14 +312,25 @@ public final class ConfluoStore {
                 let isConnected = network.category == .ai
                     ? (botRoom != nil || hasBridgedChats)
                     : (hasBridgedChats || hasConfirmedLogin)
+                let isServerProvisioned: Bool? = (botRoom != nil || hasBridgedChats || isConnected)
+                    ? true
+                    : provisionedNetworks[network]
                 let summary: String
                 if network.category == .ai {
-                    summary = isConnected ? "Assistente attivo e pronto alla chat" : "Attiva l'assistente AI nella tua Inbox"
+                    if isConnected {
+                        summary = "Assistente attivo e pronto alla chat"
+                    } else if isServerProvisioned == false {
+                        summary = "Non attivo sul server • attiva da desktop o server"
+                    } else {
+                        summary = "Attiva l'assistente AI nella tua Inbox"
+                    }
                 } else if hasBridgedChats {
                     let count = rooms.filter { $0.isConversation && $0.network == network }.count
                     summary = count == 1 ? "1 chat attiva" : "\(count) chat attive"
                 } else if hasConfirmedLogin {
                     summary = "Collegato • sincronizzazione chat..."
+                } else if isServerProvisioned == false {
+                    summary = "Non attivo sul server • attiva da desktop o server"
                 } else {
                     summary = "Tocca per collegare il tuo account"
                 }
@@ -327,9 +339,59 @@ public final class ConfluoStore {
                     botUserId: botUserId,
                     roomId: botRoom?.id,
                     isConnected: isConnected,
+                    isServerProvisioned: isServerProvisioned,
                     summary: summary
                 )
             }
+    }
+
+    public func refreshBridgeProvisioning() async {
+        guard let sessionCreds = credentials, !sessionCreds.homeserverDomain.isEmpty else { return }
+        let domain = sessionCreds.homeserverDomain
+        let accessToken = sessionCreds.accessToken
+        let statusesByNet = Dictionary(uniqueKeysWithValues: bridgeStatuses.map { ($0.network, $0) })
+        let candidates = BridgeNetwork.allCases.filter { net in
+            guard net != .matrix else { return false }
+            if let st = statusesByNet[net], st.isConnected || st.roomId != nil {
+                return false
+            }
+            return true
+        }
+        guard !candidates.isEmpty else { return }
+
+        var results: [BridgeNetwork: Bool] = [:]
+        await withTaskGroup(of: (BridgeNetwork, Bool?).self) { group in
+            for net in candidates {
+                let prefixes = net.botLocalpartPrefixes.isEmpty
+                    ? ["\(net.rawValue.lowercased())bot"]
+                    : net.botLocalpartPrefixes
+                let clientRef = self.client
+                group.addTask {
+                    var sawUnknown = false
+                    for prefix in prefixes {
+                        let exists = await clientRef.userExists(userId: "@\(prefix):\(domain)")
+                        if exists == true {
+                            return (net, true)
+                        } else if exists == nil {
+                            sawUnknown = true
+                        }
+                    }
+                    return (net, sawUnknown ? nil : false)
+                }
+            }
+            for await (net, value) in group {
+                if let value {
+                    results[net] = value
+                }
+            }
+        }
+        if !results.isEmpty,
+           credentials?.accessToken == accessToken,
+           credentials?.homeserverDomain == domain {
+            for (net, value) in results {
+                provisionedNetworks[net] = value
+            }
+        }
     }
 
     // MARK: - Session Lifecycle
@@ -411,6 +473,7 @@ public final class ConfluoStore {
         }
         cleanupTasksByNetwork = [:]
         disconnectedNetworks = []
+        provisionedNetworks = [:]
         hiddenLeavingRoomIdsByNetwork = [:]
         nextBatchToken = nil
         replyingTo = nil

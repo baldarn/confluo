@@ -471,7 +471,13 @@ public struct BridgeStatus: Identifiable, Hashable, Codable, Sendable {
     public let isConnected: Bool
     public let isWorkInProgress: Bool
     public let isSyncing: Bool
+    public let isServerProvisioned: Bool?
     public let summary: String
+
+    /// True when the homeserver confirmed the bridge bot user does not exist yet.
+    public var requiresServerActivation: Bool {
+        !isConnected && !isWorkInProgress && isServerProvisioned == false
+    }
 
     public init(
         network: BridgeNetwork,
@@ -480,6 +486,7 @@ public struct BridgeStatus: Identifiable, Hashable, Codable, Sendable {
         isConnected: Bool,
         isWorkInProgress: Bool = false,
         isSyncing: Bool = false,
+        isServerProvisioned: Bool? = nil,
         summary: String
     ) {
         self.network = network
@@ -488,6 +495,7 @@ public struct BridgeStatus: Identifiable, Hashable, Codable, Sendable {
         self.isConnected = isConnected
         self.isWorkInProgress = isWorkInProgress
         self.isSyncing = isSyncing
+        self.isServerProvisioned = isServerProvisioned
         self.summary = summary
     }
 }
