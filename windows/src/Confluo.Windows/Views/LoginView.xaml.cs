@@ -72,6 +72,22 @@ public sealed partial class LoginView : UserControl
             Header = "Username admin",
             Text = "lorenzo",
         };
+        var adminPassBox = new PasswordBox
+        {
+            Header = "Password admin (min. 8 caratteri)",
+            PlaceholderText = "Scegli una password",
+        };
+        var adminConfirmBox = new PasswordBox
+        {
+            Header = "Conferma password admin",
+            PlaceholderText = "Ripeti la password",
+        };
+        var validationText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Colors.Crimson),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
         var statusText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
@@ -111,16 +127,44 @@ public sealed partial class LoginView : UserControl
         panel.Children.Add(accessCombo);
         panel.Children.Add(domainBox);
         panel.Children.Add(userBox);
+        panel.Children.Add(adminPassBox);
+        panel.Children.Add(adminConfirmBox);
+        panel.Children.Add(validationText);
         panel.Children.Add(statusText);
 
         var dialog = new ContentDialog
         {
             Title = "Configura server Confluo",
-            Content = panel,
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = 520,
+            },
             PrimaryButtonText = "Avvia installazione",
             CloseButtonText = "Annulla",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
+        };
+
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var err = ValidateSetupInputs(
+                isSsh: targetCombo.SelectedIndex == 1,
+                sshHost: sshBox.Text,
+                adminUser: userBox.Text,
+                password: adminPassBox.Password,
+                confirmPassword: adminConfirmBox.Password);
+            if (err is not null)
+            {
+                validationText.Text = err;
+                validationText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+            }
+            else
+            {
+                validationText.Visibility = Visibility.Collapsed;
+            }
         };
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
@@ -141,9 +185,7 @@ public sealed partial class LoginView : UserControl
             targetValue = sshBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(targetValue))
             {
-                ErrorInfoBar.Title = "Configurazione non valida";
-                ErrorInfoBar.Message = "Inserisci l'host SSH (es. user@192.168.1.10).";
-                ErrorInfoBar.IsOpen = true;
+                ShowInfoBar(InfoBarSeverity.Error, "Configurazione non valida", "Inserisci l'host SSH (es. user@192.168.1.10).");
                 return;
             }
         }
@@ -152,28 +194,24 @@ public sealed partial class LoginView : UserControl
             var located = BackendSetupRunner.LocateLocalSetupScript();
             if (located is null)
             {
-                ErrorInfoBar.Title = "Script backend non trovato";
-                ErrorInfoBar.Message = "Impossibile trovare backend/confluo_setup.py accanto all'app o nel repository.";
-                ErrorInfoBar.IsOpen = true;
+                ShowInfoBar(InfoBarSeverity.Error, "Script backend non trovato", "Impossibile trovare backend/confluo_setup.py accanto all'app o nel repository.");
                 return;
             }
             targetValue = located;
         }
 
+        var chosenPassword = adminPassBox.Password;
         var req = new BackendSetupRequest(
             IsSshRemote: isSsh,
             ScriptOrRemoteTarget: targetValue,
             AccessMode: mode,
             Domain: mode == BackendAccessMode.Relay ? string.Empty : domainBox.Text.Trim(),
             AdminUser: userBox.Text.Trim(),
+            AdminPassword: chosenPassword,
             Profiles: null);
 
         ErrorInfoBar.IsOpen = false;
-        LoginButton.IsEnabled = false;
-        SetupWizardButton.IsEnabled = false;
-        LoginProgress.IsActive = true;
-        LoginProgress.Visibility = Visibility.Visible;
-        LoginButtonText.Text = "Configurazione server in corso...";
+        SetBusy(true, "Configurazione server in corso...");
         BackendSetupEvent? readyEvent = null;
         try
         {
@@ -232,6 +270,10 @@ public sealed partial class LoginView : UserControl
                         {
                             PasswordBox.Password = ev.AdminPassword;
                         }
+                        else if (!string.IsNullOrEmpty(chosenPassword))
+                        {
+                            PasswordBox.Password = chosenPassword;
+                        }
                     });
                 }
             });
@@ -250,18 +292,246 @@ public sealed partial class LoginView : UserControl
         }
         catch (Exception ex)
         {
-            ErrorInfoBar.Title = "Setup non riuscito";
-            ErrorInfoBar.Message = ex.Message;
-            ErrorInfoBar.IsOpen = true;
+            ShowInfoBar(InfoBarSeverity.Error, "Setup non riuscito", ex.Message);
         }
         finally
         {
-            LoginButton.IsEnabled = true;
-            SetupWizardButton.IsEnabled = true;
-            LoginProgress.IsActive = false;
-            LoginProgress.Visibility = Visibility.Collapsed;
-            LoginButtonText.Text = "Accedi a Confluo";
+            SetBusy(false);
         }
+    }
+
+    private async void ResetPasswordButton_Click(object sender, RoutedEventArgs e)
+    {
+        var settingsStore = new WindowsSettingsStore();
+        var savedSettings = settingsStore.Load();
+
+        var introText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Text = "Reimposta la password del tuo account Matrix direttamente sul server Confluo (Docker Desktop locale o via SSH).",
+        };
+        var targetCombo = new ComboBox
+        {
+            Header = "Server Confluo",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "Questo PC (Docker Desktop)", "Server remoto (SSH)" },
+            SelectedIndex = savedSettings.BackendIsSsh ? 1 : 0,
+        };
+        var sshBox = new TextBox
+        {
+            Header = "Host SSH",
+            PlaceholderText = "es. user@192.168.1.10",
+            Text = savedSettings.BackendSshHost ?? string.Empty,
+            Visibility = savedSettings.BackendIsSsh ? Visibility.Visible : Visibility.Collapsed,
+        };
+        var prefilledUser = UsernameBox.Text.Trim();
+        var userBox = new TextBox
+        {
+            Header = "Username o Matrix ID",
+            Text = string.IsNullOrEmpty(prefilledUser) ? "lorenzo" : prefilledUser,
+        };
+        var newPassBox = new PasswordBox
+        {
+            Header = "Nuova password (min. 8 caratteri)",
+            PlaceholderText = "Scegli una nuova password",
+        };
+        var confirmPassBox = new PasswordBox
+        {
+            Header = "Conferma nuova password",
+            PlaceholderText = "Ripeti la nuova password",
+        };
+        var validationText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Colors.Crimson),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+
+        targetCombo.SelectionChanged += (_, _) =>
+        {
+            sshBox.Visibility = targetCombo.SelectedIndex == 1
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        };
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(introText);
+        panel.Children.Add(targetCombo);
+        panel.Children.Add(sshBox);
+        panel.Children.Add(userBox);
+        panel.Children.Add(newPassBox);
+        panel.Children.Add(confirmPassBox);
+        panel.Children.Add(validationText);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Reimposta password sul server",
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = 520,
+            },
+            PrimaryButtonText = "Reimposta password",
+            CloseButtonText = "Annulla",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+        };
+
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var err = ValidateSetupInputs(
+                isSsh: targetCombo.SelectedIndex == 1,
+                sshHost: sshBox.Text,
+                adminUser: userBox.Text,
+                password: newPassBox.Password,
+                confirmPassword: confirmPassBox.Password);
+            if (err is not null)
+            {
+                validationText.Text = err;
+                validationText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+            }
+            else
+            {
+                validationText.Visibility = Visibility.Collapsed;
+            }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var isSsh = targetCombo.SelectedIndex == 1;
+        string targetValue;
+        if (isSsh)
+        {
+            targetValue = sshBox.Text.Trim();
+        }
+        else
+        {
+            var located = BackendSetupRunner.LocateLocalSetupScript();
+            if (located is null)
+            {
+                ShowInfoBar(
+                    InfoBarSeverity.Error,
+                    "Script backend non trovato",
+                    "Impossibile trovare backend/confluo_setup.py accanto all'app o nel repository.");
+                return;
+            }
+            targetValue = located;
+        }
+
+        var username = userBox.Text.Trim();
+        var newPassword = newPassBox.Password;
+
+        ErrorInfoBar.IsOpen = false;
+        SetBusy(true, "Aggiornamento password sul server…");
+        BackendSetupEvent? readyEvent = null;
+        try
+        {
+            if (!isSsh)
+            {
+                var dockerStatus = await BackendSetupRunner.CheckDockerStatusAsync();
+                if (dockerStatus != DockerStatus.Ready)
+                {
+                    throw new InvalidOperationException(
+                        dockerStatus == DockerStatus.NotInstalled
+                            ? "Docker Desktop non è installato su questo PC."
+                            : "Docker Desktop non è avviato. Avvialo e riprova.");
+                }
+            }
+
+            await BackendSetupRunner.ResetPasswordAsync(
+                isSsh,
+                targetValue,
+                username,
+                newPassword,
+                ev =>
+                {
+                    if (ev.Event == "step" && !string.IsNullOrWhiteSpace(ev.Message))
+                    {
+                        var label = ev.Step.HasValue && ev.Total.HasValue
+                            ? $"Reset {ev.Step}/{ev.Total}: {ev.Message}"
+                            : ev.Message;
+                        DispatcherQueue.TryEnqueue(() => LoginButtonText.Text = label);
+                    }
+                    else if (ev.Event == "ready")
+                    {
+                        readyEvent = ev;
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (!string.IsNullOrWhiteSpace(ev.Homeserver))
+                            {
+                                HomeserverBox.Text = ev.Homeserver;
+                            }
+                            if (!string.IsNullOrWhiteSpace(ev.Username))
+                            {
+                                UsernameBox.Text = ev.Username;
+                            }
+                            PasswordBox.Password = newPassword;
+                        });
+                    }
+                });
+
+            if (readyEvent is not null)
+            {
+                settingsStore.Save(savedSettings with
+                {
+                    BackendIsSsh = isSsh,
+                    BackendSshHost = isSsh ? targetValue : string.Empty,
+                });
+                ShowInfoBar(
+                    InfoBarSeverity.Success,
+                    "Password aggiornata",
+                    "La nuova password è stata impostata sul server e compilata qui sotto. Premi \"Accedi a Confluo\" per entrare.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowInfoBar(InfoBarSeverity.Error, "Reset password non riuscito", ex.Message);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private static string? ValidateSetupInputs(
+        bool isSsh,
+        string? sshHost,
+        string? adminUser,
+        string? password,
+        string? confirmPassword)
+    {
+        if (isSsh && string.IsNullOrWhiteSpace(sshHost))
+        {
+            return "Inserisci l'host SSH (es. user@192.168.1.10).";
+        }
+        if (string.IsNullOrWhiteSpace(adminUser))
+        {
+            return "Inserisci lo username dell'account.";
+        }
+        return BackendSetupRunner.ValidateAdminPassword(password, confirmPassword);
+    }
+
+    private void ShowInfoBar(InfoBarSeverity severity, string title, string message)
+    {
+        ErrorInfoBar.Severity = severity;
+        ErrorInfoBar.Title = title;
+        ErrorInfoBar.Message = message;
+        ErrorInfoBar.IsOpen = true;
+    }
+
+    private void SetBusy(bool busy, string? buttonText = null)
+    {
+        LoginButton.IsEnabled = !busy;
+        SetupWizardButton.IsEnabled = !busy;
+        ResetPasswordButton.IsEnabled = !busy;
+        LoginProgress.IsActive = busy;
+        LoginProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        LoginButtonText.Text = busy ? (buttonText ?? "Attendere...") : "Accedi a Confluo";
     }
 
     private async Task ShowSetupReadyDialogAsync(BackendSetupEvent ready)
@@ -360,10 +630,7 @@ public sealed partial class LoginView : UserControl
         }
 
         ErrorInfoBar.IsOpen = false;
-        LoginButton.IsEnabled = false;
-        LoginProgress.IsActive = true;
-        LoginProgress.Visibility = Visibility.Visible;
-        LoginButtonText.Text = "Accesso in corso...";
+        SetBusy(true, "Accesso in corso...");
 
         try
         {
@@ -374,8 +641,10 @@ public sealed partial class LoginView : UserControl
 
             if (!ok)
             {
-                ErrorInfoBar.Message = _viewModel.ErrorMessage ?? "Credenziali non valide o server irraggiungibile.";
-                ErrorInfoBar.IsOpen = true;
+                ShowInfoBar(
+                    InfoBarSeverity.Error,
+                    "Accesso non riuscito",
+                    _viewModel.ErrorMessage ?? "Credenziali non valide o server irraggiungibile.");
             }
             else
             {
@@ -384,10 +653,7 @@ public sealed partial class LoginView : UserControl
         }
         finally
         {
-            LoginButton.IsEnabled = true;
-            LoginProgress.IsActive = false;
-            LoginProgress.Visibility = Visibility.Collapsed;
-            LoginButtonText.Text = "Accedi a Confluo";
+            SetBusy(false);
         }
     }
 }

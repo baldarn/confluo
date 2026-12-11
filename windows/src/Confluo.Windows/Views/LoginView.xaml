@@ -110,6 +110,12 @@
                     HorizontalAlignment="Stretch"
                     Click="SetupWizardButton_Click" />
 
+                <Button
+                    x:Name="ResetPasswordButton"
+                    Content="Password dimenticata? Reimposta sul server…"
+                    HorizontalAlignment="Stretch"
+                    Click="ResetPasswordButton_Click" />
+
                 <TextBlock
                     Text="Le credenziali vengono cifrate localmente tramite Windows DPAPI."
                     FontSize="11"

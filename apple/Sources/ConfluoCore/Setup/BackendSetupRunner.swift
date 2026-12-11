@@ -71,7 +71,7 @@ public enum BackendSetupRunner {
             pyArgs += ["--domain", req.domain.trimmingCharacters(in: .whitespacesAndNewlines)]
         }
         if !req.adminPassword.isEmpty {
-            pyArgs += ["--admin-password", req.adminPassword]
+            pyArgs += ["--admin-password-stdin"]
         }
         if !req.profiles.isEmpty {
             pyArgs += ["--profiles", req.profiles.joined(separator: ",")]
@@ -107,6 +107,48 @@ public enum BackendSetupRunner {
         case .claude, .chatgpt, .grok, .muse: return "ai"
         default: return nil
         }
+    }
+
+    public static func validateAdminPassword(password: String, confirm: String) -> String? {
+        if password.count < 8 {
+            return "La password admin deve avere almeno 8 caratteri."
+        }
+        if password != confirm {
+            return "Le due password non coincidono."
+        }
+        return nil
+    }
+
+    public static func buildResetPasswordCommand(
+        target: BackendSetupTarget,
+        username: String
+    ) -> (executable: String, arguments: [String]) {
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pyArgs: [String] = [
+            "--reset-password",
+            "--admin-user", trimmedUser.isEmpty ? "lorenzo" : trimmedUser,
+            "--admin-password-stdin",
+            "--json-events",
+        ]
+        switch target {
+        case .localDocker(let scriptPath):
+            return ("/usr/bin/env", ["python3", scriptPath] + pyArgs)
+        case .sshRemote(let destination, let remoteScript):
+            let scriptArg = remoteScript.hasPrefix("~/")
+                ? "\"$HOME/\"\(shellQuote(String(remoteScript.dropFirst(2))))"
+                : shellQuote(remoteScript)
+            let quoted = (["python3", scriptArg] + pyArgs.map(shellQuote)).joined(separator: " ")
+            return ("/usr/bin/ssh", ["-o", "BatchMode=yes", "--", destination, quoted])
+        }
+    }
+
+    public static func resetPasswordManualCommand(username: String) -> String {
+        let trimmed = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userArg = trimmed.isEmpty ? "lorenzo" : trimmed
+        let safeUser = userArg.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." || $0 == "@" || $0 == ":") })
+            ? userArg
+            : shellQuote(userArg)
+        return "python3 backend/confluo_setup.py --reset-password --admin-user \(safeUser)"
     }
 
     public static func validateTelegramCredentials(apiId: String, apiHash: String) -> String? {
@@ -200,6 +242,37 @@ public enum BackendSetupRunner {
             telegramApiId: telegramApiId,
             telegramApiHash: telegramApiHash
         )
+        try await runProcess(
+            cmd: cmd,
+            stdinPayload: nil,
+            failurePrefix: "Attivazione sorgente terminata con codice",
+            onEvent: onEvent
+        )
+    }
+
+    @discardableResult
+    public static func resetPassword(
+        target: BackendSetupTarget,
+        username: String,
+        newPassword: String,
+        onEvent: @escaping @MainActor (BackendSetupEvent) -> Void
+    ) async throws -> BackendSetupEvent? {
+        let cmd = buildResetPasswordCommand(target: target, username: username)
+        return try await runProcess(
+            cmd: cmd,
+            stdinPayload: "\(newPassword)\n",
+            failurePrefix: "Reset password terminato con codice",
+            onEvent: onEvent
+        )
+    }
+
+    @discardableResult
+    private static func runProcess(
+        cmd: (executable: String, arguments: [String]),
+        stdinPayload: String?,
+        failurePrefix: String,
+        onEvent: @escaping @MainActor (BackendSetupEvent) -> Void
+    ) async throws -> BackendSetupEvent? {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: cmd.executable)
@@ -208,23 +281,29 @@ public enum BackendSetupRunner {
             let stderrPipe = Pipe()
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
+            var stdinPipe: Pipe?
+            if stdinPayload != nil {
+                let pipe = Pipe()
+                process.standardInput = pipe
+                stdinPipe = pipe
+            }
             try process.run()
 
+            if let payload = stdinPayload, let pipe = stdinPipe {
+                if let data = payload.data(using: .utf8) {
+                    try? pipe.fileHandleForWriting.write(contentsOf: data)
+                }
+                try? pipe.fileHandleForWriting.close()
+            }
+
             // Drain stderr concurrently to avoid pipe buffer deadlock during docker pull/build.
-            let stderrGroup = DispatchGroup()
-            let stderrLock = NSLock()
-            var errData = Data()
-            stderrGroup.enter()
-            DispatchQueue.global(qos: .utility).async {
-                let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                stderrLock.lock()
-                errData = data
-                stderrLock.unlock()
-                stderrGroup.leave()
+            let stderrTask = Task.detached(priority: .utility) {
+                stderrPipe.fileHandleForReading.readDataToEndOfFile()
             }
 
             let stdoutHandle = stdoutPipe.fileHandleForReading
             var buffer = Data()
+            var readyEvent: BackendSetupEvent?
             while true {
                 let chunk = stdoutHandle.availableData
                 if chunk.isEmpty { break }
@@ -234,26 +313,29 @@ public enum BackendSetupRunner {
                     buffer.removeSubrange(buffer.startIndex...nl)
                     if let line = String(data: lineData, encoding: .utf8),
                        let ev = parseEventLine(line) {
-                        Task { @MainActor in onEvent(ev) }
+                        if ev.event == "ready" {
+                            readyEvent = ev
+                        }
+                        await MainActor.run { onEvent(ev) }
                     }
                 }
             }
             if !buffer.isEmpty,
                let line = String(data: buffer, encoding: .utf8),
                let ev = parseEventLine(line) {
-                Task { @MainActor in onEvent(ev) }
+                if ev.event == "ready" {
+                    readyEvent = ev
+                }
+                await MainActor.run { onEvent(ev) }
             }
 
             process.waitUntilExit()
-            stderrGroup.wait()
-            stderrLock.lock()
-            let finalErrData = errData
-            stderrLock.unlock()
+            let finalErrData = await stderrTask.value
             if process.terminationStatus != 0 {
                 let errText = String(data: finalErrData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let msg = errText.isEmpty
-                    ? "Attivazione sorgente terminata con codice \(process.terminationStatus)."
+                    ? "\(failurePrefix) \(process.terminationStatus)."
                     : errText
                 throw NSError(
                     domain: "Confluo.BackendSetup",
@@ -261,6 +343,7 @@ public enum BackendSetupRunner {
                     userInfo: [NSLocalizedDescriptionKey: msg]
                 )
             }
+            return readyEvent
         }.value
     }
     #endif

@@ -1,5 +1,8 @@
 package it.farnararo.confluo.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,6 +79,8 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var resetCommandCopied by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var pairingInput by remember { mutableStateOf("") }
     var pairingFeedback by remember { mutableStateOf<String?>(null) }
@@ -264,6 +270,21 @@ fun LoginScreen(
                 }
 
                 TextButton(
+                    onClick = {
+                        resetCommandCopied = false
+                        showForgotPasswordDialog = true
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(
+                        text = "Password dimenticata?",
+                        color = ConfluoPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                TextButton(
                     onClick = { showHelpDialog = true },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) {
@@ -418,6 +439,89 @@ fun LoginScreen(
         )
     }
 
+    if (showForgotPasswordDialog) {
+        val resetCommand = buildResetPasswordManualCommand(username)
+        AlertDialog(
+            onDismissRequest = { showForgotPasswordDialog = false },
+            containerColor = ConfluoSurface,
+            title = {
+                Text(
+                    text = "Password dimenticata",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "La password del tuo account Matrix è gestita direttamente dal tuo server Confluo.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "1. Dal client Confluo Desktop (Linux, Windows o macOS) clicca \"Password dimenticata? Reimposta sul server…\" oppure genera un nuovo QR di pairing da Impostazioni → Collega telefono.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "2. Oppure esegui questo comando sul PC/server dove gira Confluo:",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Surface(
+                        color = ConfluoBackground,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = resetCommand,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Button(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Comando reset password", resetCommand))
+                                resetCommandCopied = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (resetCommandCopied) "Copiato" else "Copia comando",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showForgotPasswordDialog = false
+                                pairingDialogError = null
+                                showPairDialog = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Usa QR / Link", fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showForgotPasswordDialog = false }) {
+                    Text("Chiudi", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
     if (showHelpDialog) {
         AlertDialog(
             onDismissRequest = { showHelpDialog = false },
@@ -455,4 +559,15 @@ fun LoginScreen(
             },
         )
     }
+}
+
+internal fun buildResetPasswordManualCommand(username: String): String {
+    val trimmed = username.trim()
+    val userArg = trimmed.ifEmpty { "lorenzo" }
+    val safeUser = if (userArg.all { it.code < 128 && (it.isLetterOrDigit() || it in "_-.@:") }) {
+        userArg
+    } else {
+        "'" + userArg.replace("'", "'\"'\"'") + "'"
+    }
+    return "python3 backend/confluo_setup.py --reset-password --admin-user $safeUser"
 }

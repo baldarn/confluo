@@ -85,4 +85,68 @@ final class PairingUriTests: XCTestCase {
         XCTAssertNotNil(BackendSetupRunner.validateTelegramCredentials(apiId: "12345", apiHash: "ab cd"))
         XCTAssertNil(BackendSetupRunner.validateTelegramCredentials(apiId: " 12345 ", apiHash: " deadbeef "))
     }
+
+    func testValidatesAdminPasswordAndConfirm() {
+        XCTAssertNotNil(BackendSetupRunner.validateAdminPassword(password: "", confirm: ""))
+        XCTAssertNotNil(BackendSetupRunner.validateAdminPassword(password: "short77", confirm: "short77"))
+        XCTAssertNotNil(BackendSetupRunner.validateAdminPassword(password: "StrongPass1", confirm: ""))
+        XCTAssertNotNil(BackendSetupRunner.validateAdminPassword(password: "StrongPass1", confirm: "Different1"))
+        XCTAssertNil(BackendSetupRunner.validateAdminPassword(password: "StrongPass1", confirm: "StrongPass1"))
+    }
+
+    func testSetupCommandUsesStdinForAdminPassword() {
+        let localReq = BackendSetupRequest(
+            target: .localDocker(scriptPath: "backend/confluo_setup.py"),
+            accessMode: .relay,
+            adminUser: "lorenzo",
+            adminPassword: "SecretPassword123"
+        )
+        let localCmd = BackendSetupRunner.buildCommand(for: localReq)
+        XCTAssertEqual(localCmd.executable, "/usr/bin/env")
+        XCTAssertTrue(localCmd.arguments.contains("--admin-password-stdin"))
+        XCTAssertFalse(localCmd.arguments.contains("--admin-password"))
+        XCTAssertFalse(localCmd.arguments.contains("SecretPassword123"))
+
+        let sshReq = BackendSetupRequest(
+            target: .sshRemote(destination: "user@nas", remoteScript: "~/confluo/backend/confluo_setup.py"),
+            accessMode: .relay,
+            adminUser: "lorenzo",
+            adminPassword: "SecretPassword123"
+        )
+        let sshCmd = BackendSetupRunner.buildCommand(for: sshReq)
+        XCTAssertEqual(sshCmd.executable, "/usr/bin/ssh")
+        XCTAssertTrue(sshCmd.arguments.last?.contains("'--admin-password-stdin'") == true)
+        XCTAssertFalse(sshCmd.arguments.last?.contains("SecretPassword123") == true)
+    }
+
+    func testResetPasswordCommandsForLocalAndSSH() {
+        let local = BackendSetupRunner.buildResetPasswordCommand(
+            target: .localDocker(scriptPath: "backend/confluo_setup.py"),
+            username: "lorenzo"
+        )
+        XCTAssertEqual(local.executable, "/usr/bin/env")
+        XCTAssertTrue(local.arguments.contains("--reset-password"))
+        XCTAssertTrue(local.arguments.contains("--admin-user"))
+        XCTAssertTrue(local.arguments.contains("lorenzo"))
+        XCTAssertTrue(local.arguments.contains("--admin-password-stdin"))
+        XCTAssertTrue(local.arguments.contains("--json-events"))
+
+        let ssh = BackendSetupRunner.buildResetPasswordCommand(
+            target: .sshRemote(destination: "user@nas", remoteScript: "~/confluo/backend/confluo_setup.py"),
+            username: "@lorenzo:example.it"
+        )
+        XCTAssertEqual(ssh.executable, "/usr/bin/ssh")
+        XCTAssertTrue(ssh.arguments.last?.contains("'--reset-password'") == true)
+        XCTAssertTrue(ssh.arguments.last?.contains("'--admin-password-stdin'") == true)
+        XCTAssertTrue(ssh.arguments.last?.contains("'@lorenzo:example.it'") == true)
+
+        XCTAssertEqual(
+            BackendSetupRunner.resetPasswordManualCommand(username: "lorenzo"),
+            "python3 backend/confluo_setup.py --reset-password --admin-user lorenzo"
+        )
+        XCTAssertEqual(
+            BackendSetupRunner.resetPasswordManualCommand(username: ""),
+            "python3 backend/confluo_setup.py --reset-password --admin-user lorenzo"
+        )
+    }
 }

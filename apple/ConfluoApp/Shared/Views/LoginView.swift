@@ -17,6 +17,8 @@ public struct LoginView: View {
     @State private var showQRScannerSheet: Bool = false
     @State private var pendingOpenQRScanner: Bool = false
     @State private var showSetupInfoSheet: Bool = false
+    @State private var showResetPasswordSheet: Bool = false
+    @State private var pendingOpenPairing: Bool = false
     @State private var pairingInput: String = ""
     @State private var pairingMessage: String?
     /// A confluo://pair link opened from outside the app must not log in silently:
@@ -177,6 +179,21 @@ public struct LoginView: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            showResetPasswordSheet = true
+                        } label: {
+                            #if os(macOS)
+                            Text("Password dimenticata? Reimposta sul server…")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(ConfluoColors.primaryBright)
+                            #else
+                            Text("Password dimenticata?")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(ConfluoColors.primaryBright)
+                            #endif
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             showSetupInfoSheet = true
                         } label: {
                             Text("Non hai ancora un server? Configuralo in 2 minuti")
@@ -316,6 +333,44 @@ public struct LoginView: View {
             .padding(20)
             .frame(minWidth: 320)
         }
+        .sheet(isPresented: $showResetPasswordSheet, onDismiss: {
+            if pendingOpenPairing {
+                pendingOpenPairing = false
+                showPairingSheet = true
+            }
+        }) {
+            #if os(macOS)
+            MacResetPasswordSheet(
+                initialUsername: username,
+                onSuccess: { newHomeserver, newUsername, newPassword in
+                    if !newHomeserver.isEmpty {
+                        homeserver = newHomeserver
+                    }
+                    if !newUsername.isEmpty {
+                        username = newUsername
+                    }
+                    password = newPassword
+                    store.dismissError()
+                    pairingMessage = "Password aggiornata sul server. Ora puoi accedere."
+                    showResetPasswordSheet = false
+                },
+                onCancel: {
+                    showResetPasswordSheet = false
+                }
+            )
+            #else
+            IOSForgotPasswordSheet(
+                username: username,
+                onOpenPairing: {
+                    pendingOpenPairing = true
+                    showResetPasswordSheet = false
+                },
+                onClose: {
+                    showResetPasswordSheet = false
+                }
+            )
+            #endif
+        }
     }
 
     private func applyPairingUri(_ raw: String, requireConfirmation: Bool = false) {
@@ -420,7 +475,216 @@ public struct LoginView: View {
     }
 }
 
+#if os(macOS)
+private struct MacResetPasswordSheet: View {
+    let initialUsername: String
+    let onSuccess: (String, String, String) -> Void
+    let onCancel: () -> Void
+
+    @State private var isSshRemote: Bool = UserDefaults.standard.bool(forKey: "confluo.backendIsSsh")
+    @State private var sshHost: String = UserDefaults.standard.string(forKey: "confluo.backendSshHost") ?? ""
+    @State private var accountUser: String = ""
+    @State private var newPassword: String = ""
+    @State private var confirmPassword: String = ""
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+    @State private var isRunning: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reimposta password sul server")
+                .font(.title3.bold())
+
+            Text("Aggiorna la password del tuo account Matrix direttamente sul server Confluo (Docker locale o via SSH).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Destinazione", selection: $isSshRemote) {
+                Text("Questo Mac (Docker locale)").tag(false)
+                Text("Server remoto (SSH)").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(isRunning)
+
+            if isSshRemote {
+                TextField("Host SSH (es. user@192.168.1.10)", text: $sshHost)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(isRunning)
+            }
+
+            TextField("Username o Matrix ID", text: $accountUser)
+                .textFieldStyle(.roundedBorder)
+                .disabled(isRunning)
+
+            SecureField("Nuova password (min. 8 caratteri)", text: $newPassword)
+                .textFieldStyle(.roundedBorder)
+                .disabled(isRunning)
+
+            SecureField("Conferma nuova password", text: $confirmPassword)
+                .textFieldStyle(.roundedBorder)
+                .disabled(isRunning)
+
+            if let statusMessage {
+                HStack(spacing: 8) {
+                    if isRunning {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button("Annulla", action: onCancel)
+                    .disabled(isRunning)
+                Button("Reimposta password") {
+                    submitReset()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRunning)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 420)
+        .onAppear {
+            let trimmed = initialUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+            accountUser = trimmed.isEmpty ? "lorenzo" : trimmed
+        }
+    }
+
+    private func submitReset() {
+        errorMessage = nil
+        let trimmedUser = accountUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUser.isEmpty else {
+            errorMessage = "Inserisci lo username dell'account."
+            return
+        }
+        if let err = BackendSetupRunner.validateAdminPassword(password: newPassword, confirm: confirmPassword) {
+            errorMessage = err
+            return
+        }
+
+        let target: BackendSetupTarget
+        let trimmedSsh = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isSshRemote {
+            guard !trimmedSsh.isEmpty else {
+                errorMessage = "Inserisci l'host SSH (es. user@192.168.1.10)."
+                return
+            }
+            target = .sshRemote(destination: trimmedSsh, remoteScript: "~/confluo/backend/confluo_setup.py")
+        } else {
+            guard let scriptPath = BackendSetupRunner.locateLocalSetupScript() else {
+                errorMessage = "Script backend/confluo_setup.py non trovato in locale."
+                return
+            }
+            target = .localDocker(scriptPath: scriptPath)
+        }
+
+        isRunning = true
+        statusMessage = "Aggiornamento password sul server…"
+        let chosenPassword = newPassword
+        Task { @MainActor in
+            do {
+                let readyEvent = try await BackendSetupRunner.resetPassword(
+                    target: target,
+                    username: trimmedUser,
+                    newPassword: chosenPassword
+                ) { ev in
+                    if ev.event == "step", let msg = ev.message, !msg.isEmpty {
+                        statusMessage = msg
+                    }
+                }
+                let readyHomeserver = readyEvent?.homeserver ?? ""
+                let readyUsername = (readyEvent?.username?.isEmpty == false ? readyEvent?.username : nil) ?? trimmedUser
+                UserDefaults.standard.set(isSshRemote, forKey: "confluo.backendIsSsh")
+                UserDefaults.standard.set(isSshRemote ? trimmedSsh : "", forKey: "confluo.backendSshHost")
+                isRunning = false
+                onSuccess(readyHomeserver, readyUsername, chosenPassword)
+            } catch {
+                isRunning = false
+                statusMessage = nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+#endif
+
 #if os(iOS)
+private struct IOSForgotPasswordSheet: View {
+    let username: String
+    let onOpenPairing: () -> Void
+    let onClose: () -> Void
+
+    @State private var copied: Bool = false
+
+    private var commandText: String {
+        BackendSetupRunner.resetPasswordManualCommand(username: username)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("La password del tuo account Matrix è gestita direttamente dal tuo server Confluo.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Text("1. Dal client Confluo Desktop (Linux, Windows o macOS) clicca \"Password dimenticata? Reimposta sul server…\" oppure genera un nuovo QR di pairing da Impostazioni → Collega telefono.")
+                    .font(.subheadline)
+
+                Text("2. Oppure esegui questo comando sul PC/server dove gira Confluo:")
+                    .font(.subheadline)
+
+                Text(commandText)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.secondary.opacity(0.14))
+                    )
+
+                HStack(spacing: 12) {
+                    Button {
+                        UIPasteboard.general.string = commandText
+                        copied = true
+                    } label: {
+                        Label(copied ? "Comando copiato" : "Copia comando", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ConfluoColors.primary)
+
+                    Button("Usa QR / Link") {
+                        onOpenPairing()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Spacer()
+            }
+            .padding(20)
+            .navigationTitle("Password dimenticata")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Chiudi", action: onClose)
+                }
+            }
+        }
+    }
+}
+
 private struct QRCodeScannerSheet: View {
     let onScanned: (String) -> Void
     let onError: (String) -> Void

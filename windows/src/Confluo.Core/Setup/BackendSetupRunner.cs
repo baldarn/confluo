@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Confluo.Core.Models;
@@ -66,8 +67,7 @@ public static class BackendSetupRunner
         }
         if (!string.IsNullOrEmpty(req.AdminPassword))
         {
-            pyArgs.Add("--admin-password");
-            pyArgs.Add(req.AdminPassword);
+            pyArgs.Add("--admin-password-stdin");
         }
         if (req.Profiles is { Count: > 0 })
         {
@@ -141,6 +141,57 @@ public static class BackendSetupRunner
         }
         return File.Exists(Path.Combine(dir, ".env"))
             && File.Exists(Path.Combine(dir, "data", "synapse", "homeserver.yaml"));
+    }
+
+    public static string? ValidateAdminPassword(string? password, string? confirm)
+    {
+        var pw = password ?? string.Empty;
+        var cf = confirm ?? string.Empty;
+        if (pw.Length < 8)
+        {
+            return "La password admin deve avere almeno 8 caratteri.";
+        }
+        if (!string.Equals(pw, cf, StringComparison.Ordinal))
+        {
+            return "Le due password non coincidono.";
+        }
+        return null;
+    }
+
+    public static (string FileName, IReadOnlyList<string> Arguments) BuildResetPasswordCommand(
+        bool isSshRemote,
+        string scriptOrRemoteTarget,
+        string username)
+    {
+        var pyArgs = new List<string>
+        {
+            "--reset-password",
+            "--admin-user", string.IsNullOrWhiteSpace(username) ? "lorenzo" : username.Trim(),
+            "--admin-password-stdin",
+            "--json-events",
+        };
+        if (!isSshRemote)
+        {
+            var args = new List<string> { scriptOrRemoteTarget };
+            args.AddRange(pyArgs);
+            return ("python", args);
+        }
+
+        var remoteCmd = "python3 \"$HOME/confluo/backend/confluo_setup.py\" " +
+            string.Join(" ", pyArgs.Select(ShellQuote));
+        return ("ssh", new[] { "-o", "BatchMode=yes", "--", scriptOrRemoteTarget.Trim(), remoteCmd });
+    }
+
+    public static Task ResetPasswordAsync(
+        bool isSshRemote,
+        string scriptOrRemoteTarget,
+        string username,
+        string newPassword,
+        Action<BackendSetupEvent> onEvent,
+        CancellationToken ct = default)
+    {
+        var (fileName, arguments) = BuildResetPasswordCommand(isSshRemote, scriptOrRemoteTarget, username);
+        return RunProcessAsync(isSshRemote, fileName, arguments, onEvent, ct, stdinPayload: $"{newPassword}\n");
     }
 
     public static string? ValidateTelegramCredentials(string? apiId, string? apiHash)
@@ -239,7 +290,8 @@ public static class BackendSetupRunner
         CancellationToken ct = default)
     {
         var (fileName, arguments) = BuildCommand(req);
-        return RunProcessAsync(req.IsSshRemote, fileName, arguments, onEvent, ct);
+        var stdinPayload = string.IsNullOrEmpty(req.AdminPassword) ? null : $"{req.AdminPassword}\n";
+        return RunProcessAsync(req.IsSshRemote, fileName, arguments, onEvent, ct, stdinPayload: stdinPayload);
     }
 
     private static async Task RunProcessAsync(
@@ -247,9 +299,31 @@ public static class BackendSetupRunner
         string fileName,
         IReadOnlyList<string> arguments,
         Action<BackendSetupEvent> onEvent,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? stdinPayload = null)
     {
-        using var proc = StartProcessWithPythonFallback(isSshRemote, fileName, arguments);
+        using var proc = StartProcessWithPythonFallback(
+            isSshRemote,
+            fileName,
+            arguments,
+            redirectStandardInput: stdinPayload is not null);
+
+        if (stdinPayload is not null)
+        {
+            try
+            {
+                await proc.StandardInput.WriteAsync(stdinPayload.AsMemory(), ct).ConfigureAwait(false);
+                await proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                // Process may have exited before reading stdin; let stderr/ExitCode surface the real error.
+            }
+            finally
+            {
+                proc.StandardInput.Close();
+            }
+        }
 
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
 
@@ -286,11 +360,12 @@ public static class BackendSetupRunner
     private static Process StartProcessWithPythonFallback(
         bool isSshRemote,
         string fileName,
-        IReadOnlyList<string> arguments)
+        IReadOnlyList<string> arguments,
+        bool redirectStandardInput = false)
     {
         try
         {
-            return StartProcess(fileName, arguments);
+            return StartProcess(fileName, arguments, redirectStandardInput);
         }
         catch (Win32Exception) when (!isSshRemote && string.Equals(fileName, "python", StringComparison.OrdinalIgnoreCase))
         {
@@ -298,7 +373,7 @@ public static class BackendSetupRunner
             pyArgs.AddRange(arguments);
             try
             {
-                return StartProcess("py", pyArgs);
+                return StartProcess("py", pyArgs, redirectStandardInput);
             }
             catch (Win32Exception ex)
             {
@@ -425,16 +500,24 @@ public static class BackendSetupRunner
             "Docker Desktop non si è avviato entro 2 minuti. Apri Docker Desktop manualmente e riprova.");
     }
 
-    private static Process StartProcess(string fileName, IReadOnlyList<string> arguments)
+    private static Process StartProcess(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        bool redirectStandardInput = false)
     {
         var psi = new ProcessStartInfo
         {
             FileName = fileName,
+            RedirectStandardInput = redirectStandardInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        if (redirectStandardInput)
+        {
+            psi.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        }
         var refreshedPath = BuildRefreshedPath();
         if (!string.IsNullOrWhiteSpace(refreshedPath))
         {

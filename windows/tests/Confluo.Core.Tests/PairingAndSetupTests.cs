@@ -100,4 +100,61 @@ public class PairingAndSetupTests
         Assert.NotNull(BackendSetupRunner.ValidateTelegramCredentials("12345", "ab cd"));
         Assert.Null(BackendSetupRunner.ValidateTelegramCredentials(" 12345 ", " deadbeef "));
     }
+
+    [Fact]
+    public void BackendSetupRunner_ValidatesAdminPasswordAndConfirm()
+    {
+        Assert.NotNull(BackendSetupRunner.ValidateAdminPassword("", ""));
+        Assert.NotNull(BackendSetupRunner.ValidateAdminPassword("short77", "short77"));
+        Assert.NotNull(BackendSetupRunner.ValidateAdminPassword("StrongPass1", ""));
+        Assert.NotNull(BackendSetupRunner.ValidateAdminPassword("StrongPass1", "Different1"));
+        Assert.Null(BackendSetupRunner.ValidateAdminPassword("StrongPass1", "StrongPass1"));
+    }
+
+    [Fact]
+    public void BackendSetupRunner_UsesStdinForAdminPassword()
+    {
+        var localReq = new BackendSetupRequest(
+            IsSshRemote: false,
+            ScriptOrRemoteTarget: "backend/confluo_setup.py",
+            AccessMode: BackendAccessMode.Relay,
+            AdminUser: "lorenzo",
+            AdminPassword: "SecretPassword123");
+        var (localBin, localArgs) = BackendSetupRunner.BuildCommand(localReq);
+        Assert.Equal("python", localBin);
+        Assert.Contains("--admin-password-stdin", localArgs);
+        Assert.DoesNotContain("--admin-password", localArgs);
+        Assert.DoesNotContain("SecretPassword123", localArgs);
+
+        var sshReq = localReq with { IsSshRemote = true, ScriptOrRemoteTarget = "user@nas" };
+        var (sshBin, sshArgs) = BackendSetupRunner.BuildCommand(sshReq);
+        Assert.Equal("ssh", sshBin);
+        Assert.Contains("'--admin-password-stdin'", sshArgs[^1]);
+        Assert.DoesNotContain("SecretPassword123", sshArgs[^1]);
+    }
+
+    [Fact]
+    public void BackendSetupRunner_BuildsResetPasswordCommandForLocalAndSsh()
+    {
+        var (localBin, localArgs) = BackendSetupRunner.BuildResetPasswordCommand(
+            isSshRemote: false,
+            scriptOrRemoteTarget: "backend/confluo_setup.py",
+            username: "lorenzo");
+        Assert.Equal("python", localBin);
+        Assert.Contains("--reset-password", localArgs);
+        Assert.Contains("--admin-user", localArgs);
+        Assert.Contains("lorenzo", localArgs);
+        Assert.Contains("--admin-password-stdin", localArgs);
+        Assert.Contains("--json-events", localArgs);
+
+        var (sshBin, sshArgs) = BackendSetupRunner.BuildResetPasswordCommand(
+            isSshRemote: true,
+            scriptOrRemoteTarget: "user@nas",
+            username: "@lorenzo:example.it");
+        Assert.Equal("ssh", sshBin);
+        Assert.Contains("user@nas", sshArgs);
+        Assert.Contains("'--reset-password'", sshArgs[^1]);
+        Assert.Contains("'--admin-password-stdin'", sshArgs[^1]);
+        Assert.Contains("'@lorenzo:example.it'", sshArgs[^1]);
+    }
 }
