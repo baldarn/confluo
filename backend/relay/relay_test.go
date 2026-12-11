@@ -1096,7 +1096,7 @@ func TestAdminDeleteAccount(t *testing.T) {
 		t.Fatalf("expected 404 on second delete, got %d", secondDelResp.StatusCode)
 	}
 
-	// Dashboard UI includes the Delete button.
+	// Dashboard UI includes the Delete button and in-page confirmation modal (no window.confirm).
 	uiReq, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/admin/ui", nil)
 	uiReq.Header.Set("Authorization", "Bearer "+adminToken)
 	uiResp, err := http.DefaultClient.Do(uiReq)
@@ -1105,7 +1105,8 @@ func TestAdminDeleteAccount(t *testing.T) {
 	}
 	uiBody, _ := io.ReadAll(uiResp.Body)
 	_ = uiResp.Body.Close()
-	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiBody), "actionBtn('Delete'") {
-		t.Fatalf("expected Delete button in /admin/ui, status=%d", uiResp.StatusCode)
+	uiHTML := string(uiBody)
+	if uiResp.StatusCode != http.StatusOK || !strings.Contains(uiHTML, "actionBtn('Delete'") || !strings.Contains(uiHTML, "id=\"confirmModal\"") || strings.Contains(uiHTML, "window.confirm") {
+		t.Fatalf("unexpected /admin/ui delete modal markup, status=%d", uiResp.StatusCode)
 	}
 }

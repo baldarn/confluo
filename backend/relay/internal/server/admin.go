@@ -528,6 +528,12 @@ const adminDashboardHTML = `<!doctype html>
   .muted { color:#8b9bb0; }
   .err { color:#f87171; font-size:13px; margin-bottom:12px; }
   .notice { color:#6ee7b7; font-size:13px; margin-bottom:12px; }
+  .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; padding:16px; z-index:100; }
+  .modal-backdrop.open { display:flex; }
+  .modal { width:min(420px, 100%); background:#111821; border:1px solid #223041; border-radius:12px; padding:20px; box-sizing:border-box; }
+  .modal h2 { margin:0 0 8px; font-size:16px; }
+  .modal p { margin:0 0 18px; color:#8b9bb0; font-size:13px; line-height:1.45; }
+  .modal-actions { display:flex; justify-content:flex-end; gap:8px; }
 </style>
 </head>
 <body>
@@ -574,6 +580,16 @@ const adminDashboardHTML = `<!doctype html>
     </table>
   </div>
 </div>
+<div class="modal-backdrop" id="confirmModal">
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmBody"></p>
+    <div class="modal-actions">
+      <button class="btn" id="confirmCancel" type="button">Cancel</button>
+      <button class="btn btn-danger" id="confirmOk" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
 <script>
 function fmtBytes(n) {
   if (!n) return '0 B';
@@ -609,15 +625,51 @@ function td(content, cls) {
   else cell.appendChild(content);
   return cell;
 }
+let confirmResolve = null;
+function closeConfirm(result) {
+  const modal = document.getElementById('confirmModal');
+  modal.classList.remove('open');
+  if (confirmResolve) {
+    const fn = confirmResolve;
+    confirmResolve = null;
+    fn(result);
+  }
+}
+function confirmAction(title, body, okLabel) {
+  if (confirmResolve) closeConfirm(false);
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmBody').textContent = body;
+  const okBtn = document.getElementById('confirmOk');
+  okBtn.textContent = okLabel;
+  document.getElementById('confirmModal').classList.add('open');
+  document.getElementById('confirmCancel').focus();
+  return new Promise((resolve) => { confirmResolve = resolve; });
+}
+document.getElementById('confirmCancel').addEventListener('click', () => closeConfirm(false));
+document.getElementById('confirmOk').addEventListener('click', () => closeConfirm(true));
+document.getElementById('confirmModal').addEventListener('click', (e) => {
+  if (e.target.id === 'confirmModal') closeConfirm(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && confirmResolve) closeConfirm(false);
+});
 async function accountAction(slug, domain, action, btn) {
   const errEl = document.getElementById('err');
   const noticeEl = document.getElementById('notice');
   if (action === 'deauth') {
-    const ok = window.confirm('Deauthenticate ' + domain + '?\n\nThis disconnects the active tunnel and revokes its relay token permanently.');
+    const ok = await confirmAction(
+      'Deauthenticate ' + domain + '?',
+      'This disconnects the active tunnel and revokes its relay token permanently.',
+      'Deauthenticate'
+    );
     if (!ok) return;
   }
   if (action === 'delete') {
-    const ok = window.confirm('Delete ' + domain + ' permanently?\n\nThis disconnects any active tunnel and removes the account from the relay. This action cannot be undone.');
+    const ok = await confirmAction(
+      'Delete ' + domain + ' permanently?',
+      'This disconnects any active tunnel and removes the account from the relay. This action cannot be undone.',
+      'Delete'
+    );
     if (!ok) return;
   }
   btn.disabled = true;
