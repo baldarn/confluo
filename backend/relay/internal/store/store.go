@@ -47,9 +47,20 @@ type Account struct {
 	TokenHash       string    `json:"token_hash"`
 	CreatedAt       time.Time `json:"created_at"`
 	LastConnectedAt time.Time `json:"last_connected_at,omitempty"`
+	LastSeenAt      time.Time `json:"last_seen_at,omitempty"`
 	TrialExpiresAt  time.Time `json:"trial_expires_at"`
 	PaidUntil       time.Time `json:"paid_until,omitempty"`
 	Suspended       bool      `json:"suspended,omitempty"`
+	RequestsTotal   int64     `json:"requests_total,omitempty"`
+	BytesIn         int64     `json:"bytes_in,omitempty"`
+	BytesOut        int64     `json:"bytes_out,omitempty"`
+}
+
+type AccountStats struct {
+	LastSeenAt    time.Time
+	RequestsTotal int64
+	BytesIn       int64
+	BytesOut      int64
 }
 
 // EffectiveStatus returns "suspended", "active", "trial", or "expired".
@@ -249,9 +260,63 @@ func (s *Store) MarkConnected(slug string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
-	acc.LastConnectedAt = s.nowFunc().UTC()
+	prev := acc
+	now := s.nowFunc().UTC()
+	acc.LastConnectedAt = now
+	if acc.LastSeenAt.Before(now) {
+		acc.LastSeenAt = now
+	}
 	s.accounts[slug] = acc
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.accounts[slug] = prev
+		return err
+	}
+	return nil
+}
+
+// UpdateStats persists accumulated traffic and last-seen counters for existing accounts.
+func (s *Store) UpdateStats(updates map[string]AccountStats) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	prev := make(map[string]Account, len(updates))
+	for slug, st := range updates {
+		acc, ok := s.accounts[slug]
+		if !ok {
+			continue
+		}
+		updated := acc
+		if st.LastSeenAt.After(updated.LastSeenAt) {
+			updated.LastSeenAt = st.LastSeenAt.UTC()
+		}
+		if st.RequestsTotal > updated.RequestsTotal {
+			updated.RequestsTotal = st.RequestsTotal
+		}
+		if st.BytesIn > updated.BytesIn {
+			updated.BytesIn = st.BytesIn
+		}
+		if st.BytesOut > updated.BytesOut {
+			updated.BytesOut = st.BytesOut
+		}
+		if updated != acc {
+			prev[slug] = acc
+			s.accounts[slug] = updated
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := s.saveLocked(); err != nil {
+		for slug, acc := range prev {
+			s.accounts[slug] = acc
+		}
+		return err
+	}
+	return nil
 }
 
 // PruneStale removes trial accounts that never connected within neverConnectedTTL

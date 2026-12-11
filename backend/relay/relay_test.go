@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1108,5 +1109,167 @@ func TestAdminDeleteAccount(t *testing.T) {
 	uiHTML := string(uiBody)
 	if uiResp.StatusCode != http.StatusOK || !strings.Contains(uiHTML, "actionBtn('Delete'") || !strings.Contains(uiHTML, "id=\"confirmModal\"") || strings.Contains(uiHTML, "window.confirm") {
 		t.Fatalf("unexpected /admin/ui delete modal markup, status=%d", uiResp.StatusCode)
+	}
+}
+
+func TestStatsPersistenceAcrossRestart(t *testing.T) {
+	mockSynapse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"versions":["v1.11"]}`))
+	}))
+	defer mockSynapse.Close()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 11, 17, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	storePath := filepath.Join(t.TempDir(), "accounts.json")
+
+	st1, err := store.New(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1.SetClock(getNow)
+
+	srv1 := server.New(server.Config{
+		BaseDomain:    "relay.confluo.app",
+		PoWDifficulty: 8,
+	}, st1)
+	ts1 := httptest.NewServer(srv1)
+
+	acc, token, err := st1.CreateTrial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := acc.Slug + ".relay.confluo.app"
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	cl1 := client.New(client.Config{
+		RelayURL:        ts1.URL,
+		Token:           token,
+		SynapseUpstream: mockSynapse.URL,
+		PingInterval:    5 * time.Second,
+	})
+	go func() { _ = cl1.Run(ctx1) }()
+
+	waitConn := func(srv *server.Server) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			sum := srv.BuildAdminSummary()
+			if len(sum.Accounts) == 1 && sum.Accounts[0].Connected {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("relay client did not connect in time")
+	}
+	waitConn(srv1)
+
+	// Send 2 proxied requests through server 1.
+	advance(2 * time.Minute)
+	for i := 0; i < 2; i++ {
+		req, _ := http.NewRequest(http.MethodPost, ts1.URL+"/_matrix/client/versions", bytes.NewBufferString("hello"))
+		req.Host = domain
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d expected 200, got %d", i+1, resp.StatusCode)
+		}
+	}
+
+	beforeRestart := srv1.BuildAdminSummary()
+	if beforeRestart.Totals.Requests != 2 || beforeRestart.Totals.BytesIn != 10 || beforeRestart.Totals.BytesOut == 0 {
+		t.Fatalf("unexpected pre-restart totals: %+v", beforeRestart.Totals)
+	}
+
+	// Flush stats and shut down server 1.
+	if err := srv1.FlushStats(); err != nil {
+		t.Fatal(err)
+	}
+	cancel1()
+	ts1.Close()
+
+	// Start server 2 from the same accounts.json file.
+	advance(5 * time.Minute)
+	st2, err := store.New(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2.SetClock(getNow)
+
+	srv2 := server.New(server.Config{
+		BaseDomain:    "relay.confluo.app",
+		PoWDifficulty: 8,
+	}, st2)
+	ts2 := httptest.NewServer(srv2)
+	defer ts2.Close()
+
+	// Even before the client reconnects, server 2 preserves historical stats and last_seen_at.
+	afterRestart := srv2.BuildAdminSummary()
+	if afterRestart.Totals.Requests != 2 || afterRestart.Totals.BytesIn != 10 || afterRestart.Totals.BytesOut != beforeRestart.Totals.BytesOut {
+		t.Fatalf("stats lost after restart: before=%+v after=%+v", beforeRestart.Totals, afterRestart.Totals)
+	}
+	if len(afterRestart.Accounts) != 1 || afterRestart.Accounts[0].LastSeenAt == "" {
+		t.Fatalf("expected last_seen_at to persist after restart, got %+v", afterRestart.Accounts)
+	}
+
+	// Reconnect client and send 1 more request: counters must accumulate (2 -> 3).
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cl2 := client.New(client.Config{
+		RelayURL:        ts2.URL,
+		Token:           token,
+		SynapseUpstream: mockSynapse.URL,
+		PingInterval:    5 * time.Second,
+	})
+	go func() { _ = cl2.Run(ctx2) }()
+	waitConn(srv2)
+
+	req, _ := http.NewRequest(http.MethodPost, ts2.URL+"/_matrix/client/versions", bytes.NewBufferString("world!"))
+	req.Host = domain
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post-restart request expected 200, got %d", resp.StatusCode)
+	}
+
+	accumulated := srv2.BuildAdminSummary()
+	if accumulated.Totals.Requests != 3 || accumulated.Totals.BytesIn != 16 {
+		t.Fatalf("expected accumulated totals (req=3, in=16), got %+v", accumulated.Totals)
+	}
+
+	// Deleting the account and flushing (including direct UpdateStats) must not resurrect it.
+	if _, _, err := srv2.DeleteAccount(acc.Slug); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.UpdateStats(map[string]store.AccountStats{
+		acc.Slug: {LastSeenAt: getNow(), RequestsTotal: 99, BytesIn: 100, BytesOut: 200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.FlushStats(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.New(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := reloaded.GetBySlug(acc.Slug); exists {
+		t.Fatal("deleted account was resurrected by FlushStats")
 	}
 }

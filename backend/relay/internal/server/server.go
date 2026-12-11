@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -145,6 +146,8 @@ type Server struct {
 	mu             sync.RWMutex
 	sessions       map[string]*tunnelSession
 	stats          map[string]*slugStats
+	statsDirty     bool
+	flushMu        sync.Mutex
 	trialMu        sync.Mutex
 	trialHits      map[string][]time.Time
 	challengeHits  map[string][]time.Time
@@ -200,6 +203,21 @@ func New(cfg Config, st *store.Store) *Server {
 	} else {
 		powSecret = generateRandomSecret()
 	}
+	initialStats := make(map[string]*slugStats)
+	for _, acc := range st.List() {
+		lastSeen := acc.LastSeenAt
+		if lastSeen.IsZero() && !acc.LastConnectedAt.IsZero() {
+			lastSeen = acc.LastConnectedAt
+		}
+		if !lastSeen.IsZero() || acc.RequestsTotal > 0 || acc.BytesIn > 0 || acc.BytesOut > 0 {
+			initialStats[acc.Slug] = &slugStats{
+				LastSeenAt:    lastSeen,
+				RequestsTotal: acc.RequestsTotal,
+				BytesIn:       acc.BytesIn,
+				BytesOut:      acc.BytesOut,
+			}
+		}
+	}
 	return &Server{
 		cfg:            cfg,
 		store:          st,
@@ -207,7 +225,7 @@ func New(cfg Config, st *store.Store) *Server {
 		powSecret:      powSecret,
 		sessions:       make(map[string]*tunnelSession),
 		webhookSeen:    make(map[string]time.Time),
-		stats:          make(map[string]*slugStats),
+		stats:          initialStats,
 		trialHits:      make(map[string][]time.Time),
 		challengeHits:  make(map[string][]time.Time),
 		subnetHits:     make(map[string][]time.Time),
@@ -468,6 +486,7 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	st := s.statsLocked(acc.Slug)
 	st.ConnectedSince = now
 	st.LastSeenAt = now
+	s.statsDirty = true
 	s.mu.Unlock()
 	if err := s.store.MarkConnected(acc.Slug); err != nil {
 		log.Printf("relay: failed to persist last_connected_at slug=%s: %v", acc.Slug, err)
@@ -482,6 +501,7 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 			st := s.statsLocked(acc.Slug)
 			st.ConnectedSince = time.Time{}
 			st.LastSeenAt = discAt
+			s.statsDirty = true
 		}
 		s.mu.Unlock()
 		log.Printf("relay: tunnel disconnected slug=%s", acc.Slug)
@@ -594,6 +614,7 @@ func (s *Server) DisconnectSlug(slug string) bool {
 		st := s.statsLocked(slug)
 		st.ConnectedSince = time.Time{}
 		st.LastSeenAt = now
+		s.statsDirty = true
 	}
 	s.mu.Unlock()
 	if !exists {
@@ -668,8 +689,61 @@ func (s *Server) recordProxyTraffic(slug string, bytesIn, bytesOut int64) {
 		st.BytesIn += bytesIn
 		st.BytesOut += bytesOut
 		st.LastSeenAt = now
+		s.statsDirty = true
 	}
 	s.mu.Unlock()
+}
+
+// FlushStats writes accumulated in-memory traffic and last-seen counters to the persistent store.
+func (s *Server) FlushStats() error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
+	s.mu.Lock()
+	if !s.statsDirty {
+		s.mu.Unlock()
+		return nil
+	}
+	snapshot := make(map[string]store.AccountStats, len(s.stats))
+	for slug, st := range s.stats {
+		snapshot[slug] = store.AccountStats{
+			LastSeenAt:    st.LastSeenAt,
+			RequestsTotal: st.RequestsTotal,
+			BytesIn:       st.BytesIn,
+			BytesOut:      st.BytesOut,
+		}
+	}
+	s.statsDirty = false
+	s.mu.Unlock()
+
+	if err := s.store.UpdateStats(snapshot); err != nil {
+		s.mu.Lock()
+		s.statsDirty = true
+		s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// StartStatsFlusher periodically flushes accumulated traffic stats to disk until ctx is canceled.
+func (s *Server) StartStatsFlusher(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.FlushStats(); err != nil {
+					log.Printf("relay: failed to flush stats: %v", err)
+				}
+			}
+		}
+	}()
 }
 
 func randomID() string {

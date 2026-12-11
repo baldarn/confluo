@@ -68,6 +68,7 @@ func runServer(ctx context.Context, args []string) {
 		MaxTrialsGlobalPerDay:  *maxGlobalDay,
 	}, st)
 	srv.StartGC(ctx, time.Hour)
+	srv.StartStatsFlusher(ctx, 30*time.Second)
 
 	httpSrv := &http.Server{
 		Addr:              *listen,
@@ -93,7 +94,9 @@ func runServer(ctx context.Context, args []string) {
 		}()
 	}
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -101,12 +104,16 @@ func runServer(ctx context.Context, args []string) {
 		if adminSrv != nil {
 			_ = adminSrv.Shutdown(shutdownCtx)
 		}
+		if err := srv.FlushStats(); err != nil {
+			log.Printf("relay: failed to flush stats on shutdown: %v", err)
+		}
 	}()
 
 	log.Printf("confluo-relay server listening on %s (base domain: %s)", *listen, *baseDomain)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
+	<-shutdownDone
 }
 
 func runClient(ctx context.Context, args []string) {
