@@ -462,6 +462,8 @@ private fun ConfluoRootContent(
     val scheduledMessages by vm.scheduledMessages.collectAsState()
     val userSearchResults by vm.userSearchResults.collectAsState()
     val chatError by vm.chatError.collectAsState()
+    val contacts by vm.contacts.collectAsState()
+    val contactCallbacks = remember(vm) { vm.contactActions.callbacks() }
 
     fun mergeManually(roomIds: List<String>, defaultRoomId: String?, existingGroupId: String?) {
         val existing = existingGroupId?.let { gid -> mergedGroups.firstOrNull { it.id == gid } }
@@ -476,6 +478,13 @@ private fun ConfluoRootContent(
     fun navigateToRoom(roomId: String) {
         val encoded = URLEncoder.encode(roomId, StandardCharsets.UTF_8.name())
         navController.navigate("chat/$encoded")
+    }
+
+    fun navigateToLinkedRoom(roomId: String) {
+        val encoded = URLEncoder.encode(roomId, StandardCharsets.UTF_8.name())
+        navController.navigate("chat/$encoded") {
+            popUpTo("inbox")
+        }
     }
 
     LaunchedEffect(deepLinkRoomId, isLoggedIn, isAppLocked) {
@@ -495,6 +504,8 @@ private fun ConfluoRootContent(
                 roomDrafts = roomDrafts,
                 bookmarks = bookmarks,
                 onRemoveBookmark = vm::removeBookmark,
+                contacts = contacts,
+                contactCallbacks = contactCallbacks,
                 onScheduleRoomReminder = { room, remindAtMs ->
                     vm.scheduleReminder(
                         roomId = room.id,
@@ -643,6 +654,9 @@ private fun ConfluoRootContent(
                         navController.popBackStack()
                     }
                 },
+                contacts = contacts,
+                contactCallbacks = contactCallbacks,
+                onOpenLinkedRoom = ::navigateToLinkedRoom,
                 onLoadMedia = vm::loadMedia,
                 onLoadAvatar = vm::loadAvatar,
                 transcriptions = transcriptions,

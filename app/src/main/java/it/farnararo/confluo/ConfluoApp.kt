@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.Bundle
+import it.farnararo.confluo.data.ContactStore
 import it.farnararo.confluo.data.MatrixClientManager
 import it.farnararo.confluo.data.SessionStore
 import it.farnararo.confluo.push.NotificationHelper
@@ -22,6 +23,8 @@ class ConfluoApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var sessionStore: SessionStore
+        private set
+    lateinit var contactStore: ContactStore
         private set
     lateinit var matrixManager: MatrixClientManager
         private set
@@ -50,6 +53,7 @@ class ConfluoApp : Application() {
             )
         }
         sessionStore = SessionStore(this)
+        contactStore = ContactStore(this)
         matrixManager = MatrixClientManager(this, sessionStore)
         NotificationHelper.createChannel(this)
         registerActivityLifecycleCallbacks(ForegroundTracker())

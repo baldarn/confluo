@@ -22,6 +22,8 @@ import it.farnararo.confluo.model.AutoArchiveRule
 import it.farnararo.confluo.model.BookmarkedMessage
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatReminder
+import it.farnararo.confluo.model.UnifiedContact
+import it.farnararo.confluo.ui.contacts.ContactActions
 import it.farnararo.confluo.model.RoomDraft
 import it.farnararo.confluo.model.ScheduledMessage
 import it.farnararo.confluo.push.ReminderWorker
@@ -195,6 +197,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     private val _transcriptionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     val transcriptionErrors: StateFlow<Map<String, String>> = _transcriptionErrors.asStateFlow()
+
+    val contacts: StateFlow<List<UnifiedContact>> = app.contactStore.contactsFlow(currentUserId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val contactActions = ContactActions(app.contactStore, viewModelScope, currentUserId)
 
     private val uiPrefs = application.getSharedPreferences(UI_PREFS_NAME, android.content.Context.MODE_PRIVATE)
     private val autoArchiveTracker = AutoArchiveTracker(loadRestoredFromArchive())

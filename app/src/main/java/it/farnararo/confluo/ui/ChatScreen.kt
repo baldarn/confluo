@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,12 +106,15 @@ import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.RoomDraft
 import it.farnararo.confluo.model.ScheduledMessage
 import it.farnararo.confluo.model.SendStatus
+import it.farnararo.confluo.model.UnifiedContact
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
 import it.farnararo.confluo.ui.components.MergeChatsDialog
 import it.farnararo.confluo.ui.components.NetworkPill
 import it.farnararo.confluo.ui.components.ScheduleTimeDialog
 import it.farnararo.confluo.ui.components.UnmergeConfirmDialog
 import it.farnararo.confluo.ui.components.UserAvatar
+import it.farnararo.confluo.ui.contacts.ContactCallbacks
+import it.farnararo.confluo.ui.contacts.ContactSheet
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -179,6 +183,9 @@ fun ChatScreen(
     onToggleNetworkFilter: (BridgeNetwork?) -> Unit = {},
     onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
     onUnmergeGroup: (String) -> Unit = {},
+    contacts: List<UnifiedContact> = emptyList(),
+    contactCallbacks: ContactCallbacks = ContactCallbacks(),
+    onOpenLinkedRoom: (roomId: String) -> Unit = {},
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
     transcriptions: Map<String, String> = emptyMap(),
@@ -188,6 +195,7 @@ fun ChatScreen(
     onTranscribeAudio: (eventId: String, source: MediaSource, filename: String?, mimeType: String?) -> Unit = { _, _, _, _ -> },
 ) {
     var showHeaderMenu by remember { mutableStateOf(false) }
+    var showContactSheet by remember { mutableStateOf(false) }
     var showManageMergeDialog by remember { mutableStateOf(false) }
     var showUnmergeDialog by remember { mutableStateOf(false) }
     var showScheduleSendDialog by remember { mutableStateOf(false) }
@@ -456,6 +464,15 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    if (room != null && room.isConversation) {
+                        IconButton(onClick = { showContactSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = "Contatto",
+                                tint = ConfluoTextPrimary,
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { showHeaderMenu = true }) {
                             Icon(
@@ -905,6 +922,19 @@ fun ChatScreen(
             }
             }
         }
+    }
+
+    if (showContactSheet && room != null) {
+        ContactSheet(
+            room = room,
+            currentRoom = room,
+            allRooms = allRooms,
+            contacts = contacts,
+            callbacks = contactCallbacks,
+            onOpenLinkedRoom = onOpenLinkedRoom,
+            onLoadAvatar = onLoadAvatar,
+            onDismiss = { showContactSheet = false },
+        )
     }
 
     if (showManageMergeDialog && editingGroup != null) {
