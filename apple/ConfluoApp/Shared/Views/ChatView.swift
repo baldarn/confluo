@@ -731,7 +731,7 @@ private struct MessageBubbleRow: View {
                 .foregroundStyle(metaColor)
 
         case .image, .audio, .video, .file:
-            if let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty {
+            if let mediaUrl = message.mediaMxcUrl, !mediaUrl.isEmpty {
                 MediaAttachmentBubbleView(
                     message: message,
                     mediaUrl: mediaUrl,
