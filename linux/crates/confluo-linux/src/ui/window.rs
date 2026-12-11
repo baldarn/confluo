@@ -34,6 +34,7 @@ pub struct MainWindow {
     rail_inbox_btn: gtk4::Button,
     rail_bridges_btn: gtk4::Button,
     rail_settings_btn: gtk4::Button,
+    inbox_pane: gtk4::Box,
     sync_dot: gtk4::Box,
     room_list: gtk4::ListBox,
     chat_room_title: gtk4::Label,
@@ -64,8 +65,8 @@ impl MainWindow {
             .title("Confluo")
             .default_width(1220)
             .default_height(800)
-            .width_request(860)
-            .height_request(560)
+            .width_request(520)
+            .height_request(480)
             .build();
 
         {
@@ -131,15 +132,21 @@ impl MainWindow {
         section_stack.set_hexpand(true);
         section_stack.set_vexpand(true);
 
-        // --- Inbox + Chat Split View ---
-        let split_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        split_box.set_hexpand(true);
-        split_box.set_vexpand(true);
+        // --- Inbox + Chat Split View (resizable & collapsible) ---
+        let split_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        split_paned.set_hexpand(true);
+        split_paned.set_vexpand(true);
+        split_paned.set_wide_handle(false);
+        split_paned.set_resize_start_child(false);
+        split_paned.set_shrink_start_child(true);
+        split_paned.set_resize_end_child(true);
+        split_paned.set_shrink_end_child(true);
+        split_paned.set_position(280);
 
         // Inbox Pane
         let inbox_pane = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         inbox_pane.add_css_class("confluo-inbox-pane");
-        inbox_pane.set_width_request(330);
+        inbox_pane.set_width_request(190);
         inbox_pane.set_vexpand(true);
 
         // Inbox Top Header
@@ -164,7 +171,8 @@ impl MainWindow {
 
         // Search entry (Ctrl+K)
         let search_entry = gtk4::SearchEntry::new();
-        search_entry.set_placeholder_text(Some("Cerca conversazioni… (Ctrl+K)"));
+        search_entry.set_placeholder_text(Some("Cerca… (Ctrl+K)"));
+        search_entry.set_width_chars(10);
         search_entry.add_css_class("confluo-search-entry");
         search_entry.set_margin_start(12);
         search_entry.set_margin_end(12);
@@ -254,11 +262,12 @@ impl MainWindow {
         rooms_scroll.set_child(Some(&room_list));
         inbox_pane.append(&rooms_scroll);
 
-        split_box.append(&inbox_pane);
+        split_paned.set_start_child(Some(&inbox_pane));
 
         // --- Chat Pane ---
         let chat_stack = gtk4::Stack::new();
         chat_stack.add_css_class("confluo-chat-pane");
+        chat_stack.set_width_request(280);
         chat_stack.set_hexpand(true);
         chat_stack.set_vexpand(true);
 
@@ -279,6 +288,11 @@ impl MainWindow {
         chat_header.set_show_end_title_buttons(false);
         chat_header.set_show_start_title_buttons(false);
 
+        let toggle_inbox_btn = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        toggle_inbox_btn.set_tooltip_text(Some("Mostra/Nascondi inbox (Ctrl+B)"));
+        toggle_inbox_btn.add_css_class("flat");
+        chat_header.pack_start(&toggle_inbox_btn);
+
         let chat_header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         chat_header_box.set_valign(gtk4::Align::Center);
         let chat_avatar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -287,12 +301,14 @@ impl MainWindow {
         let title_top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let chat_room_title = gtk4::Label::new(Some(""));
         chat_room_title.add_css_class("heading");
+        chat_room_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let chat_net_pill_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         title_top_row.append(&chat_room_title);
         title_top_row.append(&chat_net_pill_box);
 
         let chat_room_subtitle = gtk4::Label::new(Some(""));
         chat_room_subtitle.add_css_class("confluo-caption");
+        chat_room_subtitle.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         chat_room_subtitle.set_halign(gtk4::Align::Start);
 
         chat_title_col.append(&title_top_row);
@@ -420,8 +436,8 @@ impl MainWindow {
         chat_stack.add_named(&chat_content_box, Some("chat"));
         chat_stack.set_visible_child_name("empty");
 
-        split_box.append(&chat_stack);
-        section_stack.add_named(&split_box, Some("inbox"));
+        split_paned.set_end_child(Some(&chat_stack));
+        section_stack.add_named(&split_paned, Some("inbox"));
 
         // --- Bridges View ---
         let bridges_view = BridgesView::new(ctx.clone());
@@ -449,6 +465,7 @@ impl MainWindow {
             rail_inbox_btn: rail_inbox_btn.clone(),
             rail_bridges_btn: rail_bridges_btn.clone(),
             rail_settings_btn: rail_settings_btn.clone(),
+            inbox_pane: inbox_pane.clone(),
             sync_dot,
             room_list: room_list.clone(),
             chat_room_title,
@@ -487,7 +504,18 @@ impl MainWindow {
         // Rail navigation signals
         {
             let mw_ref = mw.clone();
-            rail_inbox_btn.connect_clicked(move |_| mw_ref.switch_section("inbox"));
+            rail_inbox_btn.connect_clicked(move |_| {
+                if mw_ref.section_stack.visible_child_name().as_deref() == Some("inbox") {
+                    mw_ref.toggle_inbox_pane();
+                } else {
+                    mw_ref.switch_section("inbox");
+                    mw_ref.inbox_pane.set_visible(true);
+                }
+            });
+        }
+        {
+            let mw_ref = mw.clone();
+            toggle_inbox_btn.connect_clicked(move |_| mw_ref.toggle_inbox_pane());
         }
         {
             let mw_ref = mw.clone();
@@ -504,18 +532,24 @@ impl MainWindow {
             });
         }
 
-        // Ctrl+K global shortcut to focus search
+        // Global shortcuts: Ctrl+K (search), Ctrl+B (toggle inbox sidebar)
         {
             let key_ctrl = gtk4::EventControllerKey::new();
             let search_ref = search_entry.clone();
             let mw_ref = mw.clone();
             key_ctrl.connect_key_pressed(move |_ctrl, key, _code, state| {
-                if state.contains(gdk::ModifierType::CONTROL_MASK)
-                    && (key == gdk::Key::k || key == gdk::Key::K)
-                {
-                    mw_ref.switch_section("inbox");
-                    search_ref.grab_focus();
-                    return gtk4::glib::Propagation::Stop;
+                if state.contains(gdk::ModifierType::CONTROL_MASK) {
+                    if key == gdk::Key::k || key == gdk::Key::K {
+                        mw_ref.switch_section("inbox");
+                        mw_ref.inbox_pane.set_visible(true);
+                        search_ref.grab_focus();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    if key == gdk::Key::b || key == gdk::Key::B {
+                        mw_ref.switch_section("inbox");
+                        mw_ref.toggle_inbox_pane();
+                        return gtk4::glib::Propagation::Stop;
+                    }
                 }
                 gtk4::glib::Propagation::Proceed
             });
@@ -791,6 +825,11 @@ impl MainWindow {
                 self.root_stack.set_visible_child_name("login");
             }
         }
+    }
+
+    fn toggle_inbox_pane(&self) {
+        let next = !self.inbox_pane.is_visible();
+        self.inbox_pane.set_visible(next);
     }
 
     fn switch_section(&self, name: &str) {

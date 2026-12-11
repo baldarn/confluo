@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly ConfluoViewModel _viewModel;
     private bool _isUpdatingSelection;
+    private bool _isInboxCollapsed;
 
     public MainWindow(ConfluoViewModel viewModel)
     {
@@ -52,6 +53,8 @@ public sealed partial class MainWindow : Window
         UpdateTabStyles();
         UpdateSyncIndicators();
         ApplyThemeMode();
+
+        SizeChanged += (_, _) => UpdateInboxColumnLayout();
 
         _ = _viewModel.TryRestoreSessionAsync();
     }
@@ -147,8 +150,7 @@ public sealed partial class MainWindow : Window
         var isBridges = _viewModel.SelectedSection == AppSection.Bridges;
         var isSettings = _viewModel.SelectedSection == AppSection.Settings;
 
-        InboxPane.Visibility = isInbox ? Visibility.Visible : Visibility.Collapsed;
-        InboxColumn.Width = isInbox ? new GridLength(328) : new GridLength(0);
+        UpdateInboxColumnLayout();
 
         ChatPane.Visibility = isInbox ? Visibility.Visible : Visibility.Collapsed;
         BridgesPane.Visibility = isBridges ? Visibility.Visible : Visibility.Collapsed;
@@ -157,6 +159,20 @@ public sealed partial class MainWindow : Window
         ApplyRailButtonStyle(NavInboxButton, isInbox);
         ApplyRailButtonStyle(NavBridgesButton, isBridges);
         ApplyRailButtonStyle(NavSettingsButton, isSettings);
+    }
+
+    private void UpdateInboxColumnLayout()
+    {
+        var showInbox = _viewModel.SelectedSection == AppSection.Inbox && !_isInboxCollapsed;
+        InboxPane.Visibility = showInbox ? Visibility.Visible : Visibility.Collapsed;
+        if (!showInbox)
+        {
+            InboxColumn.Width = new GridLength(0);
+            return;
+        }
+
+        var width = Bounds.Width > 0 && Bounds.Width < 900 ? 230 : 290;
+        InboxColumn.Width = new GridLength(width);
     }
 
     private static void ApplyRailButtonStyle(Button button, bool isActive)
@@ -360,12 +376,43 @@ public sealed partial class MainWindow : Window
         if (_viewModel.IsAuthenticated)
         {
             _viewModel.SelectedSection = AppSection.Inbox;
+            _isInboxCollapsed = false;
+            UpdateInboxColumnLayout();
             SearchBox.Focus(FocusState.Programmatic);
             args.Handled = true;
         }
     }
 
-    private void NavInbox_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedSection = AppSection.Inbox;
+    private void ToggleInboxAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (_viewModel.IsAuthenticated)
+        {
+            _viewModel.SelectedSection = AppSection.Inbox;
+            _isInboxCollapsed = !_isInboxCollapsed;
+            UpdateInboxColumnLayout();
+            args.Handled = true;
+        }
+    }
+
+    private void ToggleInbox_Click(object sender, RoutedEventArgs e)
+    {
+        _isInboxCollapsed = !_isInboxCollapsed;
+        UpdateInboxColumnLayout();
+    }
+
+    private void NavInbox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.SelectedSection == AppSection.Inbox)
+        {
+            _isInboxCollapsed = !_isInboxCollapsed;
+            UpdateInboxColumnLayout();
+        }
+        else
+        {
+            _isInboxCollapsed = false;
+            _viewModel.SelectedSection = AppSection.Inbox;
+        }
+    }
 
     private void NavBridges_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedSection = AppSection.Bridges;
 
