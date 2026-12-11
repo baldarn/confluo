@@ -13,6 +13,9 @@
 
 ---
 
+> [!CAUTION]
+> **Confluo is in alpha.** Expect rough edges, especially when installing on setups we haven't tried yet. If something goes wrong, please [open an issue](https://github.com/getconfluo/confluo/issues) with what you ran and what you saw, or send a pull request. Every report helps make Confluo install flawlessly for everyone.
+
 **Confluo** is a self-hosted, Android Matrix client built with **Kotlin**, **Jetpack Compose**, and the official **`matrix-rust-sdk`** (with Sliding Sync). Connect directly to your own Matrix homeserver and Mautrix bridges—no central servers, no telemetry, full end-to-end encryption.
 
 ## Features

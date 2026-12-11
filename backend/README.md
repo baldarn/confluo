@@ -1,5 +1,8 @@
 # Confluo — Guida Self-Hosting Backend
 
+> [!CAUTION]
+> **Confluo è in alpha.** Aspettati qualche spigolo vivo, soprattutto durante l'installazione su configurazioni che non abbiamo ancora provato. Se qualcosa va storto, [apri una issue](https://github.com/getconfluo/confluo/issues) indicando cosa hai eseguito e cosa è successo, oppure invia una pull request. Ogni segnalazione aiuta a far sì che Confluo si installi senza intoppi per tutti.
+
 Confluo non usa server centralizzati: ogni utente gestisce il proprio homeserver Matrix e i bridge desiderati sul proprio PC di casa o ufficio (Linux, Windows o macOS) tramite **Docker** e **Tailscale**.
 
 ## Setup rapido guidato (consigliato)
