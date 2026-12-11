@@ -398,7 +398,7 @@ impl BridgesView {
         is_connected: bool,
         bot_room_id: Option<String>,
     ) {
-        if !is_connected && bot_room_id.is_none() {
+        if !is_connected {
             if let Some(profile) = docker_profile_for(network) {
                 if let Some(target) = self.resolve_manageable_backend_target() {
                     if network == BridgeNetwork::Telegram {

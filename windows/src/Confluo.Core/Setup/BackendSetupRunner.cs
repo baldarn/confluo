@@ -112,7 +112,72 @@ public static class BackendSetupRunner
 
     public static string? LocateLocalSetupScript()
     {
-        var roots = new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
+        return LocateLocalSetupScript(
+            additionalRoots: null,
+            envSetupScript: Environment.GetEnvironmentVariable("CONFLUO_SETUP_SCRIPT"),
+            envBackendDir: Environment.GetEnvironmentVariable("CONFLUO_BACKEND_DIR"),
+            queryDocker: true);
+    }
+
+    internal static string? LocateLocalSetupScript(
+        IEnumerable<string>? additionalRoots,
+        string? envSetupScript,
+        string? envBackendDir,
+        bool queryDocker)
+    {
+        if (!string.IsNullOrWhiteSpace(envSetupScript))
+        {
+            var explicitPath = envSetupScript.Trim();
+            if (File.Exists(explicitPath))
+            {
+                return explicitPath;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(envBackendDir))
+        {
+            var envCandidate = Path.Combine(envBackendDir.Trim(), "confluo_setup.py");
+            if (File.Exists(envCandidate))
+            {
+                return envCandidate;
+            }
+        }
+
+        var candidates = new List<string>();
+        var seen = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        void AddCandidate(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path);
+            }
+            catch
+            {
+                return;
+            }
+            if (File.Exists(full) && seen.Add(full))
+            {
+                candidates.Add(full);
+            }
+        }
+
+        var roots = new List<string>();
+        if (additionalRoots is not null)
+        {
+            roots.AddRange(additionalRoots);
+        }
+        else
+        {
+            roots.Add(AppContext.BaseDirectory);
+            roots.Add(Directory.GetCurrentDirectory());
+        }
+
         foreach (var root in roots)
         {
             if (string.IsNullOrWhiteSpace(root))
@@ -122,14 +187,82 @@ public static class BackendSetupRunner
             var dir = new DirectoryInfo(root);
             for (var depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
             {
-                var candidate = Path.Combine(dir.FullName, "backend", "confluo_setup.py");
-                if (File.Exists(candidate))
+                AddCandidate(Path.Combine(dir.FullName, "confluo_setup.py"));
+                AddCandidate(Path.Combine(dir.FullName, "backend", "confluo_setup.py"));
+            }
+        }
+
+        if (queryDocker)
+        {
+            foreach (var dockerDir in QueryDockerSynapseWorkingDirs())
+            {
+                AddCandidate(Path.Combine(dockerDir, "confluo_setup.py"));
+            }
+        }
+
+        if (additionalRoots is null)
+        {
+            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                AddCandidate(Path.Combine(userProfile, "confluo", "backend", "confluo_setup.py"));
+            }
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                AddCandidate(Path.Combine(localAppData, "Programs", "Confluo", "backend", "confluo_setup.py"));
+                AddCandidate(Path.Combine(localAppData, "Confluo", "backend", "confluo_setup.py"));
+            }
+        }
+
+        // Prefer a script whose backend directory is already configured (.env + homeserver.yaml)
+        // so that an unconfigured bundled copy does not shadow an existing local Docker stack.
+        var configured = candidates.FirstOrDefault(IsLocalBackendConfigured);
+        return configured ?? candidates.FirstOrDefault();
+    }
+
+    private static IReadOnlyList<string> QueryDockerSynapseWorkingDirs()
+    {
+        var dirs = new List<string>();
+        try
+        {
+            using var proc = StartProcess(
+                "docker",
+                new[]
                 {
-                    return candidate;
+                    "ps", "-a",
+                    "--filter", "label=com.docker.compose.service=synapse",
+                    "--format", "{{.Label \"com.docker.compose.project.working_dir\"}}",
+                },
+                redirectStandardInput: true);
+            proc.StandardInput.Close();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return dirs;
+            }
+            var stdout = stdoutTask.GetAwaiter().GetResult();
+            _ = stderrTask.GetAwaiter().GetResult();
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+            {
+                return dirs;
+            }
+            foreach (var rawLine in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (!string.IsNullOrEmpty(line))
+                {
+                    dirs.Add(line);
                 }
             }
         }
-        return null;
+        catch
+        {
+            // Docker may not be installed or running yet.
+        }
+        return dirs;
     }
 
     public static bool IsLocalBackendConfigured(string scriptPath)
@@ -302,11 +435,13 @@ public static class BackendSetupRunner
         CancellationToken ct,
         string? stdinPayload = null)
     {
-        using var proc = StartProcessWithPythonFallback(
-            isSshRemote,
-            fileName,
-            arguments,
-            redirectStandardInput: stdinPayload is not null);
+        using var proc = await Task.Run(
+            () => StartProcessWithPythonFallback(
+                isSshRemote,
+                fileName,
+                arguments,
+                redirectStandardInput: true),
+            ct).ConfigureAwait(false);
 
         if (stdinPayload is not null)
         {
@@ -323,6 +458,10 @@ public static class BackendSetupRunner
             {
                 proc.StandardInput.Close();
             }
+        }
+        else
+        {
+            proc.StandardInput.Close();
         }
 
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
@@ -363,23 +502,118 @@ public static class BackendSetupRunner
         IReadOnlyList<string> arguments,
         bool redirectStandardInput = false)
     {
-        try
+        if (!isSshRemote && string.Equals(fileName, "python", StringComparison.OrdinalIgnoreCase))
         {
-            return StartProcess(fileName, arguments, redirectStandardInput);
-        }
-        catch (Win32Exception) when (!isSshRemote && string.Equals(fileName, "python", StringComparison.OrdinalIgnoreCase))
-        {
-            var pyArgs = new List<string>(arguments.Count + 1) { "-3" };
-            pyArgs.AddRange(arguments);
-            try
-            {
-                return StartProcess("py", pyArgs, redirectStandardInput);
-            }
-            catch (Win32Exception ex)
+            var resolved = ResolveLocalPythonExecutable();
+            if (resolved is null)
             {
                 throw new InvalidOperationException(
-                    "Python 3 non trovato nel PATH (né 'python' né 'py'). Installa Python 3 e riprova.", ex);
+                    "Python 3 non trovato su questo PC. Installa Python 3 (python.org o `winget install Python.Python.3.12`) e riprova.");
             }
+            var finalArgs = new List<string>(resolved.Value.PrefixArgs.Count + arguments.Count);
+            finalArgs.AddRange(resolved.Value.PrefixArgs);
+            finalArgs.AddRange(arguments);
+            return StartProcess(resolved.Value.Executable, finalArgs, redirectStandardInput);
+        }
+
+        return StartProcess(fileName, arguments, redirectStandardInput);
+    }
+
+    private static (string Executable, IReadOnlyList<string> PrefixArgs)? ResolveLocalPythonExecutable()
+    {
+        var candidates = new List<(string Executable, IReadOnlyList<string> PrefixArgs)>();
+        if (OperatingSystem.IsWindows())
+        {
+            // Prefer the official Windows Python Launcher ('py -3') first: unlike 'python',
+            // it never triggers the Microsoft Store App Execution Alias stub in WindowsApps.
+            candidates.Add(("py", new[] { "-3" }));
+            candidates.Add(("python", Array.Empty<string>()));
+            candidates.Add(("python3", Array.Empty<string>()));
+
+            foreach (var exe in FindStandardWindowsPythonExecutables())
+            {
+                candidates.Add((exe, Array.Empty<string>()));
+            }
+        }
+        else
+        {
+            candidates.Add(("python3", Array.Empty<string>()));
+            candidates.Add(("python", Array.Empty<string>()));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (IsWorkingPython3(candidate.Executable, candidate.PrefixArgs))
+            {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static IReadOnlyList<string> FindStandardWindowsPythonExecutables()
+    {
+        var results = new List<string>();
+        var searchRoots = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Python"),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            @"C:\",
+        };
+        foreach (var root in searchRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                continue;
+            }
+            try
+            {
+                foreach (var dir in Directory.GetDirectories(root, "Python3*")
+                    .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    var exe = Path.Combine(dir, "python.exe");
+                    if (File.Exists(exe))
+                    {
+                        results.Add(exe);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible directories.
+            }
+        }
+        return results;
+    }
+
+    private static bool IsWorkingPython3(string executable, IReadOnlyList<string> prefixArgs)
+    {
+        try
+        {
+            var probeArgs = new List<string>(prefixArgs.Count + 1);
+            probeArgs.AddRange(prefixArgs);
+            probeArgs.Add("--version");
+            using var proc = StartProcess(executable, probeArgs, redirectStandardInput: true);
+            proc.StandardInput.Close();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            var stdout = stdoutTask.GetAwaiter().GetResult();
+            var stderr = stderrTask.GetAwaiter().GetResult();
+            if (proc.ExitCode != 0)
+            {
+                return false;
+            }
+            var combined = $"{stdout}\n{stderr}";
+            return combined.Contains("Python 3.", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -511,6 +745,8 @@ public static class BackendSetupRunner
             RedirectStandardInput = redirectStandardInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -518,6 +754,9 @@ public static class BackendSetupRunner
         {
             psi.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         }
+        psi.Environment["PYTHONUTF8"] = "1";
+        psi.Environment["PYTHONIOENCODING"] = "utf-8";
+        psi.Environment["PYTHONUNBUFFERED"] = "1";
         var refreshedPath = BuildRefreshedPath();
         if (!string.IsNullOrWhiteSpace(refreshedPath))
         {

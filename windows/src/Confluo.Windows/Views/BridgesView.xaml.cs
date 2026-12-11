@@ -319,7 +319,7 @@ public sealed partial class BridgesView : UserControl
             return;
         }
 
-        if (!bridge.IsConnected && string.IsNullOrEmpty(bridge.RoomId))
+        if (!bridge.IsConnected)
         {
             _activatingBackend = true;
             bool ensured;
@@ -381,9 +381,25 @@ public sealed partial class BridgesView : UserControl
         }
         else
         {
-            var script = BackendSetupRunner.LocateLocalSetupScript();
+            var script = await Task.Run(BackendSetupRunner.LocateLocalSetupScript);
             if (script is null || !BackendSetupRunner.IsLocalBackendConfigured(script))
             {
+                if (IsLocalHomeserver(_viewModel?.HomeserverUrl))
+                {
+                    var missingDialog = new ContentDialog
+                    {
+                        XamlRoot = XamlRoot,
+                        Title = $"Impossibile attivare {bridge.Network.GetInfo().DisplayName}",
+                        Content = new TextBlock
+                        {
+                            Text = "Backend locale Confluo non trovato (mancano .env o data/synapse/homeserver.yaml). Verifica che Docker Desktop sia avviato o imposta CONFLUO_BACKEND_DIR.",
+                            TextWrapping = TextWrapping.Wrap,
+                        },
+                        CloseButtonText = "Chiudi",
+                    };
+                    await missingDialog.ShowAsync();
+                    return false;
+                }
                 return true;
             }
             isSsh = false;
@@ -1097,6 +1113,16 @@ public sealed partial class BridgesView : UserControl
         HorizontalAlignment = HorizontalAlignment.Stretch,
         Padding = new Thickness(12, 8, 12, 8),
     };
+
+    private static bool IsLocalHomeserver(string? homeserverUrl)
+    {
+        if (string.IsNullOrWhiteSpace(homeserverUrl) || !Uri.TryCreate(homeserverUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+        return uri.IsLoopback
+            || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static Button MakeSecondaryButton(string label) => new()
     {

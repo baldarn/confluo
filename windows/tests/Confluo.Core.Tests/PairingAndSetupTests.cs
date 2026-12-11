@@ -157,4 +157,48 @@ public class PairingAndSetupTests
         Assert.Contains("'--admin-password-stdin'", sshArgs[^1]);
         Assert.Contains("'@lorenzo:example.it'", sshArgs[^1]);
     }
+
+    [Fact]
+    public void BackendSetupRunner_LocateLocalSetupScript_PrefersConfiguredBackend()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"confluo-win-setup-{Guid.NewGuid():N}");
+        try
+        {
+            var bundledDir = Path.Combine(tempRoot, "app", "backend");
+            var configuredDir = Path.Combine(tempRoot, "configured", "backend");
+            var synapseDir = Path.Combine(configuredDir, "data", "synapse");
+            Directory.CreateDirectory(bundledDir);
+            Directory.CreateDirectory(synapseDir);
+
+            var bundledScript = Path.Combine(bundledDir, "confluo_setup.py");
+            var configuredScript = Path.Combine(configuredDir, "confluo_setup.py");
+            File.WriteAllText(bundledScript, "#!/usr/bin/env python3\n");
+            File.WriteAllText(configuredScript, "#!/usr/bin/env python3\n");
+            File.WriteAllText(Path.Combine(configuredDir, ".env"), "MATRIX_DOMAIN=example.it\n");
+            File.WriteAllText(Path.Combine(synapseDir, "homeserver.yaml"), "server_name: example.it\n");
+
+            var found = BackendSetupRunner.LocateLocalSetupScript(
+                additionalRoots: new[] { Path.Combine(tempRoot, "app"), Path.Combine(tempRoot, "configured") },
+                envSetupScript: null,
+                envBackendDir: null,
+                queryDocker: false);
+
+            Assert.Equal(Path.GetFullPath(configuredScript), found);
+
+            var envFound = BackendSetupRunner.LocateLocalSetupScript(
+                additionalRoots: Array.Empty<string>(),
+                envSetupScript: null,
+                envBackendDir: bundledDir,
+                queryDocker: false);
+
+            Assert.Equal(Path.GetFullPath(bundledScript), envFound);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

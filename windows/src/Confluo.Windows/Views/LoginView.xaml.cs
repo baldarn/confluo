@@ -191,7 +191,7 @@ public sealed partial class LoginView : UserControl
         }
         else
         {
-            var located = BackendSetupRunner.LocateLocalSetupScript();
+            var located = await Task.Run(BackendSetupRunner.LocateLocalSetupScript);
             if (located is null)
             {
                 ShowInfoBar(InfoBarSeverity.Error, "Script backend non trovato", "Impossibile trovare backend/confluo_setup.py accanto all'app o nel repository.");
@@ -411,7 +411,7 @@ public sealed partial class LoginView : UserControl
         }
         else
         {
-            var located = BackendSetupRunner.LocateLocalSetupScript();
+            var located = await Task.Run(BackendSetupRunner.LocateLocalSetupScript);
             if (located is null)
             {
                 ShowInfoBar(

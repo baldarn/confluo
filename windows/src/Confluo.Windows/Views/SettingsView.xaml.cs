@@ -170,14 +170,17 @@ public sealed partial class SettingsView : UserControl
             return;
         }
 
-        _settingsStore.Save(new WindowsUserSettings(
-            _viewModel.NotificationsEnabled,
-            _viewModel.StartWithWindows,
-            _viewModel.ThemeMode,
-            _viewModel.AutoTranscribeAudio,
-            _viewModel.SttBaseUrl,
-            _viewModel.IncognitoGlobal,
-            _viewModel.IncognitoRoomIds.ToList()));
+        var current = _settingsStore.Load();
+        _settingsStore.Save(current with
+        {
+            NotificationsEnabled = _viewModel.NotificationsEnabled,
+            StartWithWindows = _viewModel.StartWithWindows,
+            ThemeMode = _viewModel.ThemeMode,
+            AutoTranscribeAudio = _viewModel.AutoTranscribeAudio,
+            SttBaseUrl = _viewModel.SttBaseUrl,
+            IncognitoGlobal = _viewModel.IncognitoGlobal,
+            IncognitoRoomIds = _viewModel.IncognitoRoomIds.ToList(),
+        });
     }
 
     private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

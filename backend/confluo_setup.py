@@ -772,6 +772,8 @@ def run_cmd(
         args,
         cwd=str(cwd),
         text=True,
+        encoding="utf-8",
+        errors="replace",
         input=input_text,
         capture_output=capture,
         check=check,
@@ -944,14 +946,17 @@ def setup_mautrix_bridge(
     config_path = bridge_dir / "config.yaml"
     reg_path = bridge_dir / "registration.yaml"
 
-    run_args = ["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps"]
+    run_args = ["docker", "compose", "--profile", profile, "run", "-T", "--rm", "--no-deps"]
     host_ids = linux_host_user_ids()
     if host_ids is not None:
         run_args.extend(["--user", f"{host_ids[0]}:{host_ids[1]}"])
     run_args.append(service)
 
+    last_detail = ""
     if not config_path.exists():
-        run_cmd(run_args, check=False)
+        res = run_cmd(run_args, check=False, capture=True)
+        if not config_path.exists():
+            last_detail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()
 
     if config_path.exists():
         patched = patch_mautrix_config(
@@ -965,7 +970,9 @@ def setup_mautrix_bridge(
         )
         config_path.write_text(patched, encoding="utf-8")
         if not reg_path.exists():
-            run_cmd(run_args, check=False)
+            res = run_cmd(run_args, check=False, capture=True)
+            if not reg_path.exists():
+                last_detail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()
 
     if reg_path.exists():
         # Alcuni bridge Go (es. mautrix-discord) generano registration.yaml senza aggiornare
@@ -997,6 +1004,8 @@ def setup_mautrix_bridge(
         shutil.copyfile(reg_path, target_reg)
         restrict_secret_file(target_reg, appservices_dir.parent)
         return f"/data/appservices/{profile}-registration.yaml"
+    if last_detail:
+        print(f"Errore Docker durante la preparazione di {service}:\n{last_detail}", file=sys.stderr)
     return None
 
 
@@ -1071,7 +1080,7 @@ def execute_setup(cfg: SetupConfig) -> None:
     if not cfg.json_events:
         print("[2/5] Generazione e configurazione Synapse (PostgreSQL + Sliding Sync)...")
     if not homeserver_yaml.exists():
-        run_cmd(["docker", "compose", "run", "--rm", "--no-deps", "synapse", "generate"])
+        run_cmd(["docker", "compose", "run", "-T", "--rm", "--no-deps", "synapse", "generate"])
 
     appservice_paths: list[str] = []
     if "custom" in active_profiles or "subito" in active_profiles:
@@ -1471,6 +1480,13 @@ def enable_profiles(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = build_arg_parser().parse_args(argv)
     if args.check:
         return run_healthcheck()

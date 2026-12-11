@@ -1,3 +1,4 @@
+import io
 import os
 import stat
 import sys
@@ -332,8 +333,38 @@ class TestConfluoSetup(unittest.TestCase):
                 )
 
             self.assertEqual(len(calls), 1)
+            self.assertIn("-T", calls[0])
             self.assertIn("--user", calls[0])
             self.assertIn("1000:1001", calls[0])
+
+    def test_setup_mautrix_bridge_uses_no_tty_and_reports_docker_error_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            appservices = backend / "data" / "synapse" / "appservices"
+            appservices.mkdir(parents=True)
+            calls: list[tuple[list[str], dict]] = []
+
+            def fake_run(args, **kwargs):
+                calls.append((list(args), kwargs))
+                return mock.Mock(returncode=1, stdout="", stderr="pull access denied")
+
+            stderr_buf = io.StringIO()
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "linux_host_user_ids", return_value=None), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
+                    mock.patch("sys.stderr", stderr_buf):
+                reg = setup.setup_mautrix_bridge(
+                    profile="whatsapp",
+                    domain="test.local",
+                    admin_mxid="@admin:test.local",
+                    appservices_dir=appservices,
+                )
+
+            self.assertIsNone(reg)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("-T", calls[0][0])
+            self.assertTrue(calls[0][1].get("capture"))
+            self.assertIn("pull access denied", stderr_buf.getvalue())
 
     def test_pairing_uri_roundtrip_and_expiry(self) -> None:
         uri = setup.build_pairing_uri(
