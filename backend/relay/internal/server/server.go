@@ -632,6 +632,25 @@ func (s *Server) DeauthAccount(slug string) (store.Account, bool, error) {
 	return acc, disconnected, nil
 }
 
+func (s *Server) DeleteAccount(slug string) (store.Account, bool, error) {
+	acc, err := s.store.Delete(slug)
+	if err != nil {
+		return store.Account{}, false, err
+	}
+	s.mu.Lock()
+	session, disconnected := s.sessions[slug]
+	if disconnected {
+		delete(s.sessions, slug)
+	}
+	delete(s.stats, slug)
+	s.mu.Unlock()
+	if disconnected {
+		_ = session.conn.Close()
+	}
+	log.Printf("relay: admin deleted account slug=%s disconnected=%v", slug, disconnected)
+	return acc, disconnected, nil
+}
+
 func (s *Server) statsLocked(slug string) *slugStats {
 	st, ok := s.stats[slug]
 	if !ok {
@@ -644,11 +663,12 @@ func (s *Server) statsLocked(slug string) *slugStats {
 func (s *Server) recordProxyTraffic(slug string, bytesIn, bytesOut int64) {
 	now := s.store.Now()
 	s.mu.Lock()
-	st := s.statsLocked(slug)
-	st.RequestsTotal++
-	st.BytesIn += bytesIn
-	st.BytesOut += bytesOut
-	st.LastSeenAt = now
+	if st, ok := s.stats[slug]; ok {
+		st.RequestsTotal++
+		st.BytesIn += bytesIn
+		st.BytesOut += bytesOut
+		st.LastSeenAt = now
+	}
 	s.mu.Unlock()
 }
 

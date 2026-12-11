@@ -369,6 +369,22 @@ func (s *Store) RevokeToken(slug string) (Account, error) {
 	return acc, nil
 }
 
+// Delete permanently removes an account from the store and persists the change.
+func (s *Store) Delete(slug string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return Account{}, os.ErrNotExist
+	}
+	delete(s.accounts, slug)
+	if err := s.saveLocked(); err != nil {
+		s.accounts[slug] = acc
+		return Account{}, err
+	}
+	return acc, nil
+}
+
 // ApplyBillingEvent updates paid status from a verified billing webhook.
 func (s *Store) ApplyBillingEvent(slug, event string, paidUntil time.Time) (Account, error) {
 	s.mu.Lock()

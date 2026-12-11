@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -921,5 +922,190 @@ func TestAdminPauseResumeAndDeauth(t *testing.T) {
 	sum := relaySrv.BuildAdminSummary()
 	if len(sum.Accounts) != 1 || sum.Accounts[0].HasToken {
 		t.Fatalf("expected has_token=false in admin summary, got %+v", sum.Accounts)
+	}
+}
+
+func TestAdminDeleteAccount(t *testing.T) {
+	mockSynapse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockSynapse.Close()
+
+	now := time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC)
+	storePath := filepath.Join(t.TempDir(), "accounts.json")
+	st, err := store.New(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetClock(func() time.Time { return now })
+
+	relaySrv := server.New(server.Config{
+		BaseDomain:    "relay.confluo.app",
+		PoWDifficulty: 8,
+	}, st)
+	ts := httptest.NewServer(relaySrv)
+	defer ts.Close()
+
+	adminToken := "admin-delete-secret"
+	adminTS := httptest.NewServer(relaySrv.AdminHandler(adminToken))
+	defer adminTS.Close()
+
+	acc, token, err := st.CreateTrial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := acc.Slug + ".relay.confluo.app"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl := client.New(client.Config{
+		RelayURL:        ts.URL,
+		Token:           token,
+		SynapseUpstream: mockSynapse.URL,
+		PingInterval:    5 * time.Second,
+	})
+	go func() { _ = cl.Run(ctx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	connected := false
+	for time.Now().Before(deadline) {
+		sum := relaySrv.BuildAdminSummary()
+		if len(sum.Accounts) == 1 && sum.Accounts[0].Connected {
+			connected = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatal("relay client did not connect in time")
+	}
+
+	// Unauthenticated delete returns 401.
+	unauthReq, _ := http.NewRequest(http.MethodPost, adminTS.URL+"/admin/accounts/"+acc.Slug+"/delete", nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated delete, got %d", unauthResp.StatusCode)
+	}
+
+	// Cross-origin delete returns 403.
+	csrfReq, _ := http.NewRequest(http.MethodPost, adminTS.URL+"/admin/accounts/"+acc.Slug+"/delete", nil)
+	csrfReq.Header.Set("Authorization", "Bearer "+adminToken)
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfResp, err := http.DefaultClient.Do(csrfReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin delete, got %d", csrfResp.StatusCode)
+	}
+
+	adminPost := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, adminTS.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Unknown slug returns 404.
+	notFoundResp := adminPost("/admin/accounts/u-doesnotexist/delete")
+	_ = notFoundResp.Body.Close()
+	if notFoundResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown slug, got %d", notFoundResp.StatusCode)
+	}
+
+	// Delete removes the account, disconnects the tunnel, and persists the removal.
+	delResp := adminPost("/admin/accounts/" + acc.Slug + "/delete")
+	var delBody struct {
+		OK           bool   `json:"ok"`
+		Action       string `json:"action"`
+		Slug         string `json:"slug"`
+		Status       string `json:"status"`
+		HasToken     bool   `json:"has_token"`
+		Disconnected bool   `json:"disconnected"`
+	}
+	if err := json.NewDecoder(delResp.Body).Decode(&delBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || !delBody.OK || delBody.Action != "delete" || delBody.Slug != acc.Slug || delBody.Status != "deleted" || delBody.HasToken || !delBody.Disconnected {
+		t.Fatalf("unexpected delete response (%d): %+v", delResp.StatusCode, delBody)
+	}
+
+	// Summary no longer lists the account.
+	sum := relaySrv.BuildAdminSummary()
+	if sum.Counts.AccountsTotal != 0 || sum.Counts.Connected != 0 || len(sum.Accounts) != 0 {
+		t.Fatalf("expected empty summary after delete, got counts=%+v accounts=%+v", sum.Counts, sum.Accounts)
+	}
+
+	// Removal is persisted on disk.
+	reloaded, err := store.New(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := reloaded.GetBySlug(acc.Slug); exists {
+		t.Fatal("deleted account still present after reloading store")
+	}
+
+	// Old token is rejected with 401.
+	stReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+	stReq.Header.Set("Authorization", "Bearer "+token)
+	stResp, err := http.DefaultClient.Do(stReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stResp.Body.Close()
+	if stResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for deleted account token, got %d", stResp.StatusCode)
+	}
+
+	// Subdomain proxy returns 404 and tls-ask returns 403.
+	proxyReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/_matrix/client/versions", nil)
+	proxyReq.Host = domain
+	proxyResp, err := http.DefaultClient.Do(proxyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proxyResp.Body.Close()
+	if proxyResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on deleted subdomain, got %d", proxyResp.StatusCode)
+	}
+
+	tlsResp, err := http.Get(ts.URL + "/internal/tls-ask?domain=" + url.QueryEscape(domain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tlsResp.Body.Close()
+	if tlsResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on tls-ask for deleted account, got %d", tlsResp.StatusCode)
+	}
+
+	// Deleting again returns 404.
+	secondDelResp := adminPost("/admin/accounts/" + acc.Slug + "/delete")
+	_ = secondDelResp.Body.Close()
+	if secondDelResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on second delete, got %d", secondDelResp.StatusCode)
+	}
+
+	// Dashboard UI includes the Delete button.
+	uiReq, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/admin/ui", nil)
+	uiReq.Header.Set("Authorization", "Bearer "+adminToken)
+	uiResp, err := http.DefaultClient.Do(uiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiBody, _ := io.ReadAll(uiResp.Body)
+	_ = uiResp.Body.Close()
+	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiBody), "actionBtn('Delete'") {
+		t.Fatalf("expected Delete button in /admin/ui, status=%d", uiResp.StatusCode)
 	}
 }

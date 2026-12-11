@@ -329,6 +329,12 @@ func (s *Server) AdminHandler(token string) http.Handler {
 				if err == nil {
 					slugOut, statusOut, suspendedOut, hasTokenOut = a.Slug, a.EffectiveStatus(now), a.Suspended, a.TokenHash != ""
 				}
+			case "delete":
+				a, disc, e := s.DeleteAccount(slug)
+				disconnected, err = disc, e
+				if err == nil {
+					slugOut, statusOut, suspendedOut, hasTokenOut = a.Slug, "deleted", false, false
+				}
 			default:
 				http.NotFound(w, r)
 				return
@@ -357,6 +363,7 @@ func (s *Server) AdminHandler(token string) http.Handler {
 	mux.HandleFunc("/admin/accounts/{slug}/pause", handleAccountAction("pause"))
 	mux.HandleFunc("/admin/accounts/{slug}/resume", handleAccountAction("resume"))
 	mux.HandleFunc("/admin/accounts/{slug}/deauth", handleAccountAction("deauth"))
+	mux.HandleFunc("/admin/accounts/{slug}/delete", handleAccountAction("delete"))
 
 	mux.HandleFunc("/admin/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -609,6 +616,10 @@ async function accountAction(slug, domain, action, btn) {
     const ok = window.confirm('Deauthenticate ' + domain + '?\n\nThis disconnects the active tunnel and revokes its relay token permanently.');
     if (!ok) return;
   }
+  if (action === 'delete') {
+    const ok = window.confirm('Delete ' + domain + ' permanently?\n\nThis disconnects any active tunnel and removes the account from the relay. This action cannot be undone.');
+    if (!ok) return;
+  }
   btn.disabled = true;
   errEl.textContent = '';
   try {
@@ -622,7 +633,8 @@ async function accountAction(slug, domain, action, btn) {
     const labels = {
       pause: 'Paused ' + domain + (data.disconnected ? ' (tunnel disconnected)' : ''),
       resume: 'Resumed ' + domain,
-      deauth: 'Deauthenticated ' + domain + (data.disconnected ? ' (tunnel disconnected)' : '')
+      deauth: 'Deauthenticated ' + domain + (data.disconnected ? ' (tunnel disconnected)' : ''),
+      delete: 'Deleted ' + domain + (data.disconnected ? ' (tunnel disconnected)' : '')
     };
     noticeEl.textContent = labels[action] || ('Updated ' + domain);
     await load();
@@ -699,6 +711,7 @@ async function load() {
         span.textContent = 'Deauthed';
         actWrap.appendChild(span);
       }
+      actWrap.appendChild(actionBtn('Delete', 'btn-danger', (b) => accountAction(acc.slug, acc.domain, 'delete', b)));
       tr.appendChild(td(actWrap));
       tbody.appendChild(tr);
     }
