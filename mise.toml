@@ -1,2 +1,28 @@
 [tools]
 java = "temurin-17.0.21+9"
+
+[tasks."check:android"]
+description = "Run Android unit tests and build debug APK"
+run = "./gradlew testDebugUnitTest assembleDebug --no-daemon"
+
+[tasks."check:backend"]
+description = "Run backend Python test suites"
+run = """
+pytest -q backend/tests backend/stt/tests
+uv run --isolated --with-requirements backend/custom-bridge/requirements.txt --with-requirements backend/custom-bridge/requirements-dev.txt pytest -q backend/custom-bridge/tests
+uv run --isolated --with-requirements backend/ai-bot/requirements-dev.txt pytest -q backend/ai-bot/tests
+"""
+
+[tasks."check:relay"]
+description = "Run relay Go tests"
+dir = "backend/relay"
+run = "go test ./..."
+
+[tasks."check:linux"]
+description = "Run Linux Rust client tests"
+dir = "linux"
+run = "cargo test"
+
+[tasks.check]
+description = "Run all local verification checks (Android, backend, relay, Linux)"
+depends = ["check:android", "check:backend", "check:relay", "check:linux"]
