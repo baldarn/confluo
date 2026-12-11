@@ -1,4 +1,4 @@
-import ConfluoCore
+@testable import ConfluoCore
 import XCTest
 
 final class PairingUriTests: XCTestCase {
@@ -149,4 +149,50 @@ final class PairingUriTests: XCTestCase {
             "python3 backend/confluo_setup.py --reset-password --admin-user lorenzo"
         )
     }
+
+    #if os(macOS)
+    func testMaterializeBundledBackendPreservesUserState() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("confluo-macos-backend-\(UUID().uuidString)")
+        let source = base.appendingPathComponent("bundle", isDirectory: true)
+        let target = base.appendingPathComponent("writable", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+
+        try fm.createDirectory(at: source.appendingPathComponent("relay", isDirectory: true), withIntermediateDirectories: true)
+        try "#!/usr/bin/env python3\n# v2\n".write(
+            to: source.appendingPathComponent("confluo_setup.py"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "FROM golang:1.22\n".write(
+            to: source.appendingPathComponent("relay/Dockerfile"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        try fm.createDirectory(at: target.appendingPathComponent("data/synapse", isDirectory: true), withIntermediateDirectories: true)
+        try "ADMIN_USER=lorenzo\n".write(
+            to: target.appendingPathComponent(".env"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "server_name: test\n".write(
+            to: target.appendingPathComponent("data/synapse/homeserver.yaml"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let scriptURL = try BackendSetupRunner.materializeBundledBackend(from: source, to: target)
+        XCTAssertTrue(fm.fileExists(atPath: scriptURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: target.appendingPathComponent("relay/Dockerfile").path))
+        XCTAssertEqual(
+            try String(contentsOf: target.appendingPathComponent(".env"), encoding: .utf8),
+            "ADMIN_USER=lorenzo\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: target.appendingPathComponent("data/synapse/homeserver.yaml"), encoding: .utf8),
+            "server_name: test\n"
+        )
+    }
+    #endif
 }

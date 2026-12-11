@@ -3,6 +3,15 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod embedded_backend {
+    include!(concat!(env!("OUT_DIR"), "/embedded_backend.rs"));
+}
+
+const BUNDLE_FINGERPRINT_FILE: &str = ".confluo-bundle-fingerprint";
+const MANAGED_BACKEND_SUBDIRS: &[&str] = &["ai-bot", "custom-bridge", "stt", "relay"];
+static WRITE_PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessMode {
@@ -143,13 +152,211 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
+fn find_setup_script_from_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    for root in roots {
+        let mut dir = root.as_path();
+        for _ in 0..8 {
+            let direct = dir.join("confluo_setup.py");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let nested = dir.join("backend").join("confluo_setup.py");
+            if nested.is_file() {
+                return Some(nested);
+            }
+            match dir.parent() {
+                Some(parent) if parent != dir => dir = parent,
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+fn locate_setup_script_via_docker() -> Option<PathBuf> {
+    let output = Command::new("docker")
+        .args([
+            "ps",
+            "-a",
+            "--filter",
+            "label=com.docker.compose.service=synapse",
+            "--format",
+            "{{.Label \"com.docker.compose.project.working_dir\"}}",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut fallback = None;
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let candidate = PathBuf::from(line).join("confluo_setup.py");
+        if candidate.is_file() {
+            if is_local_backend_configured(&candidate) {
+                return Some(candidate);
+            }
+            if fallback.is_none() {
+                fallback = Some(candidate);
+            }
+        }
+    }
+    fallback
+}
+
+fn user_backend_dir() -> Option<PathBuf> {
+    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg_data.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("confluo").join("backend"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return Some(
+                PathBuf::from(trimmed)
+                    .join(".local")
+                    .join("share")
+                    .join("confluo")
+                    .join("backend"),
+            );
+        }
+    }
+    dirs::data_local_dir().map(|d| d.join("confluo").join("backend"))
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    let seq = WRITE_PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(
+        ".confluo-write-probe-{}-{}",
+        std::process::id(),
+        seq
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn materialize_embedded_backend_to(target_dir: &Path) -> std::io::Result<PathBuf> {
+    if embedded_backend::EMBEDDED_BACKEND_FILES.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "embedded backend bundle is empty",
+        ));
+    }
+    std::fs::create_dir_all(target_dir)?;
+    let script_path = target_dir.join("confluo_setup.py");
+    let marker_path = target_dir.join(BUNDLE_FINGERPRINT_FILE);
+    if script_path.is_file() {
+        if let Ok(existing) = std::fs::read_to_string(&marker_path) {
+            if existing.trim() == embedded_backend::EMBEDDED_BACKEND_FINGERPRINT {
+                return Ok(script_path);
+            }
+        }
+    }
+
+    // Prune managed build subdirs before rewriting so renamed/removed files
+    // (for example old Go sources in relay/) never linger across upgrades.
+    for subdir in MANAGED_BACKEND_SUBDIRS {
+        let dir = target_dir.join(subdir);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    for &(rel_path, is_exec, bytes) in embedded_backend::EMBEDDED_BACKEND_FILES {
+        let dest = target_dir.join(rel_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, bytes)?;
+        #[cfg(unix)]
+        if is_exec {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+        }
+        #[cfg(not(unix))]
+        let _ = is_exec;
+    }
+
+    std::fs::write(&marker_path, embedded_backend::EMBEDDED_BACKEND_FINGERPRINT)?;
+    Ok(script_path)
+}
+
 pub fn locate_local_setup_script() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from("backend/confluo_setup.py"),
-        PathBuf::from("../backend/confluo_setup.py"),
+    if let Ok(explicit) = std::env::var("CONFLUO_SETUP_SCRIPT") {
+        let path = PathBuf::from(explicit.trim());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(backend_dir) = std::env::var("CONFLUO_BACKEND_DIR") {
+        let path = PathBuf::from(backend_dir.trim()).join("confluo_setup.py");
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
+    if let Some(found) = find_setup_script_from_roots(&roots) {
+        if found.parent().is_some_and(is_dir_writable) {
+            return Some(found);
+        }
+    }
+
+    if let Some(found) = locate_setup_script_via_docker() {
+        return Some(found);
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let home_script = PathBuf::from(home.trim())
+            .join("confluo")
+            .join("backend")
+            .join("confluo_setup.py");
+        if home_script.is_file() && home_script.parent().is_some_and(is_dir_writable) {
+            return Some(home_script);
+        }
+    }
+
+    if let Some(xdg_backend) = user_backend_dir() {
+        let xdg_script = xdg_backend.join("confluo_setup.py");
+        let is_managed_bundle = xdg_backend.join(BUNDLE_FINGERPRINT_FILE).is_file();
+        if xdg_script.is_file() && !is_managed_bundle {
+            return Some(xdg_script);
+        }
+        if let Ok(materialized) = materialize_embedded_backend_to(&xdg_backend) {
+            return Some(materialized);
+        }
+        if xdg_script.is_file() {
+            return Some(xdg_script);
+        }
+    }
+
+    let system_candidates = [
+        PathBuf::from("/opt/confluo/backend/confluo_setup.py"),
         PathBuf::from("/usr/share/confluo/backend/confluo_setup.py"),
+        PathBuf::from("/app/share/confluo/backend/confluo_setup.py"),
     ];
-    for c in candidates {
+    for c in system_candidates {
         if c.is_file() {
             return Some(c);
         }
@@ -589,5 +796,79 @@ mod tests {
             validate_telegram_credentials(" 12345 ", " deadbeef ").unwrap(),
             ("12345".to_string(), "deadbeef".to_string())
         );
+    }
+
+    #[test]
+    fn finds_setup_script_walking_up_ancestor_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "confluo-setup-test-{}",
+            std::process::id()
+        ));
+        let backend_dir = base.join("backend");
+        let nested_exe_dir = base.join("linux").join("target").join("release");
+        std::fs::create_dir_all(&backend_dir).unwrap();
+        std::fs::create_dir_all(&nested_exe_dir).unwrap();
+        let script = backend_dir.join("confluo_setup.py");
+        std::fs::write(&script, "#!/usr/bin/env python3\n").unwrap();
+
+        let found_from_exe = find_setup_script_from_roots(&[nested_exe_dir]);
+        assert_eq!(found_from_exe.as_deref(), Some(script.as_path()));
+
+        let found_from_backend = find_setup_script_from_roots(&[backend_dir]);
+        assert_eq!(found_from_backend.as_deref(), Some(script.as_path()));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn materializes_embedded_backend_without_overwriting_user_state() {
+        let base = std::env::temp_dir().join(format!(
+            "confluo-materialize-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let script = materialize_embedded_backend_to(&base).expect("materialize backend");
+        assert!(script.is_file());
+        assert!(base.join("docker-compose.yml").is_file());
+        assert!(base.join(".env.example").is_file());
+        assert!(base.join("custom-bridge").join("Dockerfile").is_file());
+        assert!(base.join("relay").join("Dockerfile").is_file());
+        assert!(base.join(BUNDLE_FINGERPRINT_FILE).is_file());
+
+        // Never embed secrets or test suites.
+        assert!(!base.join(".env").exists());
+        assert!(!base.join("sygnal").exists());
+        assert!(!base.join("tests").exists());
+
+        // Simulate user state (.env and data/) and a bundle update (stale fingerprint).
+        std::fs::write(base.join(".env"), "ADMIN_USER=lorenzo\n").unwrap();
+        std::fs::create_dir_all(base.join("data").join("synapse")).unwrap();
+        std::fs::write(
+            base.join("data").join("synapse").join("homeserver.yaml"),
+            "server_name: test\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("relay").join("stale.go"), "package main\n").unwrap();
+        std::fs::write(base.join(BUNDLE_FINGERPRINT_FILE), "stale-fingerprint").unwrap();
+
+        let script_after = materialize_embedded_backend_to(&base).expect("re-materialize");
+        assert_eq!(script_after, script);
+        assert!(!base.join("relay").join("stale.go").exists());
+        assert_eq!(
+            std::fs::read_to_string(base.join(".env")).unwrap(),
+            "ADMIN_USER=lorenzo\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("data").join("synapse").join("homeserver.yaml"))
+                .unwrap(),
+            "server_name: test\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join(BUNDLE_FINGERPRINT_FILE)).unwrap(),
+            embedded_backend::EMBEDDED_BACKEND_FINGERPRINT
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -197,15 +197,154 @@ public enum BackendSetupRunner {
     }
 
     #if os(macOS)
+    private static let bundleFingerprintFile = ".confluo-bundle-fingerprint"
+    private static let managedBackendSubdirs = ["ai-bot", "custom-bridge", "stt", "relay"]
+
+    private static func userBackendDirectory(fileManager: FileManager = .default) -> URL? {
+        guard let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return appSupport
+            .appendingPathComponent("Confluo", isDirectory: true)
+            .appendingPathComponent("backend", isDirectory: true)
+    }
+
+    private static func computeBundleFingerprint(
+        for resolvedSource: URL,
+        fileManager: FileManager
+    ) -> String {
+        let sourceBase = resolvedSource.path.hasSuffix("/") ? resolvedSource.path : resolvedSource.path + "/"
+        var items: [(String, URL)] = []
+        if let enumerator = fileManager.enumerator(
+            at: resolvedSource,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        ) {
+            for case let itemURL as URL in enumerator {
+                let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true { continue }
+                let resolvedPath = itemURL.resolvingSymlinksInPath().standardizedFileURL.path
+                guard resolvedPath.hasPrefix(sourceBase) else { continue }
+                let relPath = String(resolvedPath.dropFirst(sourceBase.count))
+                if relPath.isEmpty { continue }
+                if relPath == "data" || relPath.hasPrefix("data/") {
+                    if values?.isDirectory == true {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                if relPath == ".env" || values?.isDirectory == true { continue }
+                items.append((relPath, itemURL))
+            }
+        }
+        items.sort { $0.0 < $1.0 }
+
+        var hash: UInt64 = 0xcbf29ce484222325
+        func mix(_ bytes: [UInt8]) {
+            for b in bytes {
+                hash ^= UInt64(b)
+                hash = hash &* 0x100000001b3
+            }
+        }
+        for (relPath, url) in items {
+            mix(Array(relPath.utf8))
+            mix([0])
+            if let data = try? Data(contentsOf: url) {
+                mix(Array(data))
+            }
+        }
+        return String(format: "%016llx", hash)
+    }
+
+    internal static func materializeBundledBackend(
+        from sourceDir: URL,
+        to targetDir: URL,
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        let resolvedSource = sourceDir.resolvingSymlinksInPath().standardizedFileURL
+        let sourceBase = resolvedSource.path.hasSuffix("/") ? resolvedSource.path : resolvedSource.path + "/"
+        let scriptURL = targetDir.appendingPathComponent("confluo_setup.py")
+        let markerURL = targetDir.appendingPathComponent(bundleFingerprintFile)
+        let fingerprint = computeBundleFingerprint(for: resolvedSource, fileManager: fileManager)
+
+        try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: scriptURL.path),
+           let existing = try? String(contentsOf: markerURL, encoding: .utf8),
+           existing.trimmingCharacters(in: .whitespacesAndNewlines) == fingerprint {
+            return scriptURL
+        }
+
+        for subdir in managedBackendSubdirs {
+            let dirURL = targetDir.appendingPathComponent(subdir, isDirectory: true)
+            if fileManager.fileExists(atPath: dirURL.path) {
+                try? fileManager.removeItem(at: dirURL)
+            }
+        }
+
+        guard let enumerator = fileManager.enumerator(
+            at: resolvedSource,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        ) else {
+            return scriptURL
+        }
+        for case let itemURL as URL in enumerator {
+            let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            let resolvedPath = itemURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard resolvedPath.hasPrefix(sourceBase) else { continue }
+            let relPath = String(resolvedPath.dropFirst(sourceBase.count))
+            if relPath.isEmpty { continue }
+
+            // Never touch user runtime state if it somehow appears.
+            if relPath == "data" || relPath.hasPrefix("data/") {
+                if values?.isDirectory == true {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            if relPath == ".env" { continue }
+
+            let isDir = values?.isDirectory ?? false
+            let destURL = targetDir.appendingPathComponent(relPath, isDirectory: isDir)
+            if isDir {
+                try fileManager.createDirectory(at: destURL, withIntermediateDirectories: true)
+            } else {
+                try fileManager.createDirectory(
+                    at: destURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                if fileManager.fileExists(atPath: destURL.path) {
+                    try fileManager.removeItem(at: destURL)
+                }
+                try fileManager.copyItem(at: itemURL, to: destURL)
+            }
+        }
+        try fingerprint.write(to: markerURL, atomically: true, encoding: .utf8)
+        return scriptURL
+    }
+
     public static func locateLocalSetupScript() -> String? {
         let fm = FileManager.default
-        var roots: [URL] = [
-            URL(fileURLWithPath: fm.currentDirectoryPath),
-            Bundle.main.bundleURL,
-        ]
-        if let resURL = Bundle.main.resourceURL {
-            roots.append(resURL)
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["CONFLUO_SETUP_SCRIPT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           fm.fileExists(atPath: explicit) {
+            return explicit
         }
+        if let backendDir = env["CONFLUO_BACKEND_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !backendDir.isEmpty {
+            let candidate = URL(fileURLWithPath: backendDir)
+                .appendingPathComponent("confluo_setup.py").path
+            if fm.fileExists(atPath: candidate) {
+                return candidate
+            }
+        }
+
+        let roots: [URL] = [
+            URL(fileURLWithPath: fm.currentDirectoryPath),
+            Bundle.main.bundleURL.deletingLastPathComponent(),
+        ]
         for root in roots {
             var dir = root
             for _ in 0..<8 {
@@ -218,6 +357,33 @@ public enum BackendSetupRunner {
                 dir = parent
             }
         }
+
+        let homeCandidate = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("confluo/backend/confluo_setup.py").path
+        if fm.fileExists(atPath: homeCandidate) {
+            return homeCandidate
+        }
+
+        if let resURL = Bundle.main.resourceURL {
+            let bundledDir = resURL.appendingPathComponent("backend", isDirectory: true)
+            let bundledScript = bundledDir.appendingPathComponent("confluo_setup.py")
+            if fm.fileExists(atPath: bundledScript.path) {
+                if let writableDir = userBackendDirectory(fileManager: fm),
+                   let materialized = try? materializeBundledBackend(from: bundledDir, to: writableDir, fileManager: fm),
+                   fm.fileExists(atPath: materialized.path) {
+                    return materialized.path
+                }
+                return bundledScript.path
+            }
+        }
+
+        if let writableDir = userBackendDirectory(fileManager: fm) {
+            let existing = writableDir.appendingPathComponent("confluo_setup.py").path
+            if fm.fileExists(atPath: existing) {
+                return existing
+            }
+        }
+
         return nil
     }
 
